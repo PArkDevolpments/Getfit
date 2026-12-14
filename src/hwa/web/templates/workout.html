@@ -486,7 +486,7 @@
           <div class="main-rest-ring">
             <strong data-rest-display>{% if review_state|default('') == 'strength-rest' %}01:30{% else %}00:00{% endif %}</strong>
           </div>
-          <p class="main-rest-next">Next: <strong>{{ item.display_name }} · Set 2 of {{ item.sets_target }}</strong></p>
+          <p class="main-rest-next">Next: <strong data-rest-next>{{ item.display_name }} · Set 2 of {{ item.sets_target }}</strong></p>
           <div class="main-rest-actions">
             <button class="btn btn--secondary secondary-action" type="button" data-add-rest><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/></svg><span>+15 sec</span></button>
             <button class="btn btn--primary primary-action" type="button" data-end-rest><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7V5Z"/></svg><span>Start next set</span></button>
