@@ -1,0 +1,71 @@
+/* Getfit family alignment layer (loaded last).
+   Aligns Getfit with the Menu-Nutrition candidate design contract
+   (docs/design/MENU-DESIGN-CONTRACT.md on Menu-Nutrition PR #637): Inter, a 12px type floor,
+   weights <= 600, sentence-case labels, one restrained accent, 44px touch targets, a
+   2px accent focus outline with a 2px offset (outline, not box-shadow, so it survives clipped cards), and a single quiet motion language.
+   Getfit keeps its own identity (warm light surfaces, Getfit green) and workout ergonomics.
+   Do not add further override sheets: change these tokens or the legacy sheets instead. */
+
+:root {
+  /* 4px spacing grid */
+  --gf-s1: 4px; --gf-s2: 8px; --gf-s3: 12px; --gf-s4: 16px; --gf-s5: 20px; --gf-s6: 24px;
+  --gf-s8: 32px; --gf-s10: 40px; --gf-s12: 48px;
+  /* Type scale (Inter, system fallback; weights 400-600) */
+  --gf-font: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --gf-t-meta: 12px; --gf-t-caption: 13px; --gf-t-body: 15px; --gf-t-lead: 18px;
+  --gf-t-h2: 22px; --gf-t-figure: 28px; --gf-t-title: 32px;
+  /* Radii shared with Menu: tag 6 / control 10 / card 14 / panel 18 */
+  --gf-r-tag: 6px; --gf-r-control: 10px; --gf-r-card: 14px; --gf-r-panel: 18px;
+  /* Text roles on the warm light surface (all >= 4.5:1 on #faf8f0 and white) */
+  --gf-text: #17201b; --gf-text-2: #3f4a44; --gf-text-3: #55605a;
+  --gf-accent: #176d42; --gf-accent-hover: #12583a; --gf-on-accent: #ffffff;
+  --gf-surface-bg: #faf8f0;
+  --gf-ease: cubic-bezier(.22, 1, .36, 1);
+  --gf-d1: 150ms; --gf-d2: 200ms;
+  --gf-target: 44px;
+}
+
+body, button, input, select, textarea { font-family: var(--gf-font); }
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--gf-accent);
+  outline-offset: 2px;
+}
+
+/* Light theme: raise pale supporting text to the shared text roles. */
+@media not (prefers-color-scheme: dark) {
+  body[data-active-nav] :is(.eyebrow, .card-kicker, .progress-kpi__label, .muted,
+      .coach-status-copy--muted, .coach-empty-copy, .empty-state, .set-effort-scale,
+      .strength-secondary-prescription, .plan-session-row__state, .status-pill--quiet) {
+    color: var(--gf-text-3) !important;
+  }
+  body[data-active-nav] .coach-link { color: var(--gf-accent) !important; font-weight: 600; }
+  body[data-active-nav] .strength-secondary-prescription strong { color: var(--gf-text) !important; }
+  body[data-active-nav] .primary-nav__item:not(.is-active) { color: var(--gf-text-2) !important; }
+  body[data-active-nav] .primary-nav__item span:last-child { font-size: var(--gf-t-meta) !important; }
+  body[data-active-nav] .exercise-card__open { color: var(--gf-accent) !important; }
+  /* Target cards (reps / load / tempo) and the technique chip were pale-on-pale. */
+  body[data-active-nav] .strength-coach-main .strength-primary-metrics > div > span {
+    color: var(--gf-text-3) !important;
+  }
+  body[data-active-nav] .workout-stage__visual--strength .technique-action {
+    color: var(--gf-on-accent) !important;
+    background: var(--gf-accent) !important;
+    border-color: var(--gf-accent) !important;
+  }
+  body[data-active-nav] .workout-stage__visual--strength .technique-action > span { color: inherit !important; }
+  /* The hero card is dark: its kicker keeps the light green role. */
+  body[data-active-nav] .coach-dashboard-card .next-workout-card__copy .card-kicker { color: #9be3bb !important; }
+}
+
+/* Primary nav labels at the type floor, targets at the touch floor. */
+.primary-nav__item { min-height: var(--gf-target); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+  }
+}

@@ -158,7 +158,7 @@ def test_strength_feedback_estimates_are_explicit_and_pain_stops_normal_rest_flo
     assert "data-pain-stop-panel" in workout
 
     pain_branch = script.split("if (choice === 'pain')", 1)[1].split("const estimates", 1)[0]
-    assert "showPainStop(stage)" in pain_branch
+    assert "showPainStop(stage" in pain_branch  # takes a persist option since the refresh-409 fix
     assert "showRest(stage)" not in pain_branch
     assert "const manualEffort = checked" in script
     assert "if (!manualEffort)" in script
@@ -238,7 +238,9 @@ def test_0127_locked_design_authority_is_wired_into_the_product_shell() -> None:
     ):
         assert item in context
     assert "--pro-green: #2fbf71;" in pro
-    assert "Georgia" in pro
+    # Family alignment (Pep/Menu share Inter): the Georgia display serif was retired.
+    assert "Georgia" not in pro
+    assert "Inter, ui-sans-serif" in pro
     assert "grid-template-columns: repeat(5,minmax(0,1fr))" in pro
     assert "min-height:132px" in workout_pro
     assert "bottom:calc(var(--mobile-nav-total-height) + 8px)" in workout_pro

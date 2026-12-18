@@ -86,7 +86,7 @@ body {
   border-radius: 50%;
   color: #0e2618;
   background: linear-gradient(145deg, #7cf1a1, #22c55e);
-  font-weight: 900;
+  font-weight: 600;
 }
 
 .primary-nav {
@@ -302,7 +302,7 @@ body[data-profile="female"] .coach-dashboard-card .next-workout-card {
 .coach-dashboard-card .next-workout-card__title {
   margin-top: .25rem;
   font-size: .98rem;
-  font-weight: 760;
+  font-weight: 600;
 }
 
 .coach-dashboard-card .home-primary-action {
@@ -871,7 +871,7 @@ body[data-active-nav="workout"] .primary-action {
 
   .brand-copy p {
     max-width: 190px;
-    font-size: .62rem;
+    font-size: .75rem;
   }
 
   .app-header__person span:last-child {
@@ -1045,7 +1045,7 @@ body[data-active-nav="workout"] .primary-action {
   }
 
   .exercise-card--visual .exercise-card__meta {
-    font-size: .62rem;
+    font-size: .75rem;
   }
 }
 
@@ -1544,7 +1544,7 @@ body[data-active-nav="workout"] .workout-end-action {
   .primary-nav__item {
     min-height: 52px;
     padding: .28rem .12rem;
-    font-size: .58rem;
+    font-size: .75rem;
   }
 
   .primary-nav__icon,

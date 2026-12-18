@@ -28,6 +28,9 @@
   let saveTimer = null;
   let saving = false;
   let pendingSave = false;
+  // True while local edits have not been sent. A hide/refresh must not write when nothing
+  // changed: a no-op PUT bumps the server version and makes the reloaded page stale (409).
+  let dirty = false;
   let stageIndex = 0;
   let paused = false;
   let restSeconds = 0;
@@ -35,7 +38,12 @@
   let restInterval = null;
   let feedbackSet = null;
   let restoredUiState = {};
+  let rebaseAttempted = false;
   const cardioTimers = [];
+
+  // Honour prefers-reduced-motion for every programmatic scroll.
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const scrollBehavior = () => (reducedMotion.matches ? 'auto' : 'smooth');
 
   const valueOf = (name) => document.querySelector(`[name="${name}"]`);
   const optionalNumber = (element) => {
@@ -64,6 +72,10 @@
     if (player.classList.contains('is-resting')) {
       state.__rest_remaining = restRemaining;
       state.__rest_total = restSeconds;
+      // The remaining value is only persisted at checkpoints, so record when it was true
+      // and whether the clock was running; a refresh then resumes at the real time left.
+      state.__rest_saved_at = Date.now();
+      state.__rest_running = Boolean(restInterval);
     }
     const selectedFeedback = stages[stageIndex]?.querySelector(
       '[data-set-feedback][aria-pressed="true"]',
@@ -89,12 +101,55 @@
     }
   }
 
+  const isEmptyValue = (value) => value === false || value === '' || value === null
+    || value === undefined;
+
+  // Adopt the newer server draft's evidence into this page if (and only if) every value the
+  // server holds is either identical to ours or missing here. Never overwrites a differing
+  // non-empty value, so optimistic concurrency still protects real divergence.
+  async function rebaseOntoServerDraft() {
+    try {
+      const response = await fetch(player.dataset.autosaveUrl.replace(/\/[^/]+$/, '/active'), {
+        cache: 'no-store',
+        headers: {Accept: 'application/json'}
+      });
+      if (!response.ok) return false;
+      const server = await response.json();
+      if (server.draft_id !== player.dataset.draftId || Number(server.version) <= version) {
+        return false;
+      }
+      const serverState = server.snapshot?.state_data || {};
+      const local = collectStateData();
+      const adoptions = [];
+      for (const [name, value] of Object.entries(serverState)) {
+        if (name.startsWith('__') || isEmptyValue(value)) continue;
+        if (local[name] === value) continue;
+        const input = valueOf(name);
+        if (!input || !isEmptyValue(local[name])) return false;
+        adoptions.push([input, value]);
+      }
+      for (const [input, value] of adoptions) {
+        if (input.type === 'checkbox') input.checked = value === true;
+        else input.value = String(value);
+      }
+      version = Number(server.version);
+      player.dataset.draftVersion = String(version);
+      if (stages[stageIndex]) updateCurrentSet(stages[stageIndex]);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function autosave() {
     if (reviewMode || !player.dataset.autosaveUrl) return;
     if (saving) {
       pendingSave = true;
       return;
     }
+    if (saveTimer) window.clearTimeout(saveTimer);
+    saveTimer = null;
+    dirty = false;
     saving = true;
     if (saveStatus) saveStatus.textContent = 'Saving…';
     try {
@@ -123,6 +178,15 @@
       if (response.status === 409) {
         const detail = await response.json().catch(() => ({}));
         if (detail?.detail?.code === 'DRAFT_VERSION_CONFLICT') {
+          // A save from the previous page instance (refresh) can land after this page was
+          // rendered. Rebase once onto the newer server draft when nothing contradicts it;
+          // a genuine divergence still locks the inputs below.
+          if (!rebaseAttempted && await rebaseOntoServerDraft()) {
+            rebaseAttempted = true;
+            dirty = true;
+            pendingSave = true;
+            return;
+          }
           if (saveStatus) saveStatus.textContent = 'Changed elsewhere · reload to continue';
           for (const input of formInputs) input.disabled = true;
           if (completeButton) completeButton.disabled = true;
@@ -132,9 +196,11 @@
       if (!response.ok) throw new Error('AUTOSAVE_FAILED');
       const saved = await response.json();
       version = Number(saved.version);
+      rebaseAttempted = false;
       player.dataset.draftVersion = String(version);
       if (saveStatus) saveStatus.textContent = 'Saved';
     } catch (_) {
+      dirty = true;
       if (saveStatus) saveStatus.textContent = 'Save failed · draft unchanged';
     } finally {
       saving = false;
@@ -147,6 +213,7 @@
 
   function queueAutosave() {
     if (reviewMode) return;
+    dirty = true;
     if (saveTimer) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void autosave(), 350);
   }
@@ -275,7 +342,12 @@
     }
     if (stage.dataset.kind !== 'STRENGTH') return;
     const sets = [...stage.querySelectorAll('.set-entry')];
-    const requestedSet = Number(player.dataset.currentSetNumber || 0);
+    // The saved current set belongs only to the stage it was saved on, and is consumed
+    // once: otherwise it would override the first-incomplete rule on every later exercise.
+    const requestedSet = Number(player.dataset.currentSequence || 0) === Number(stage.dataset.sequence || -1)
+      ? Number(player.dataset.currentSetNumber || 0)
+      : 0;
+    if (requestedSet) delete player.dataset.currentSetNumber;
     const requested = requestedSet
       ? sets.find((set) => Number(set.dataset.setNumber) === requestedSet)
       : null;
@@ -291,14 +363,18 @@
     if (label && current) label.textContent = current.dataset.setNumber || '1';
   }
 
-  function nextPreviewFor(stage) {
+  // `afterCompletedSet` is true while resting: the set just finished is complete, so the
+  // next set is simply the first incomplete one. Outside rest the player is on the current
+  // set and the next set is the first incomplete set after it. Deriving this from completion
+  // state (not from the transient is-current-set marker) keeps it identical after a refresh.
+  function nextPreviewFor(stage, {afterCompletedSet = false} = {}) {
     if (stage.dataset.kind === 'STRENGTH') {
       const sets = [...stage.querySelectorAll('.set-entry')];
-      const current = stage.querySelector('.set-entry.is-current-set');
-      const currentNumber = Number(current?.dataset.setNumber || 0);
+      const currentNumber = afterCompletedSet
+        ? 0
+        : Number(stage.querySelector('.set-entry.is-current-set')?.dataset.setNumber || 0);
       const nextSet = sets.find(
-        (set) => Number(set.dataset.setNumber) > currentNumber
-          && !set.querySelector('input[name$="-completed"]')?.checked,
+        (set) => Number(set.dataset.setNumber) > currentNumber && !isSetCompleted(set),
       );
       if (nextSet) {
         return `${stage.dataset.stageTitle} · Set ${nextSet.dataset.setNumber} of ${sets.length}`;
@@ -346,7 +422,7 @@
       restLabel.textContent = 'Rest timer is available whenever you need it.';
     }
 
-    if (scroll) active.scrollIntoView({behavior: 'smooth', block: 'start'});
+    if (scroll) active.scrollIntoView({behavior: scrollBehavior(), block: 'start'});
     if (persist) queueAutosave();
   }
 
@@ -439,9 +515,10 @@
     if (continueButton) continueButton.disabled = true;
     const stack = stage.querySelector('.set-stack');
     if (stack) stack.setAttribute('aria-hidden', 'true');
+    if (nextStageTitle) nextStageTitle.textContent = nextPreviewFor(stage, {afterCompletedSet: true});
   }
 
-  function showPainStop(stage) {
+  function showPainStop(stage, {persist = true} = {}) {
     if (!stage) return;
     clearRestInterval();
     player.classList.remove('is-set-feedback', 'is-resting');
@@ -453,10 +530,10 @@
     if (mainRestPanel) mainRestPanel.hidden = true;
     if (painPanel) painPanel.hidden = false;
     stage.querySelector('.set-stack')?.setAttribute('aria-hidden', 'true');
-    queueAutosave();
+    if (persist) queueAutosave();
   }
 
-  function showRest(stage, remaining = null) {
+  function showRest(stage, remaining = null, {persist = true} = {}) {
     if (!stage) return;
     player.classList.remove('is-set-feedback', 'is-pain-stop');
     player.classList.add('is-resting');
@@ -476,7 +553,7 @@
       : Math.max(0, Number(remaining) || 0);
     renderRestTimer();
     if (restRemaining > 0) startRestTimer();
-    if (remaining === null) queueAutosave();
+    if (remaining === null && persist) queueAutosave();
   }
 
   function updateRestCopy(stage) {
@@ -487,7 +564,8 @@
       action.textContent = !finished ? 'Start next set' : lastStage ? 'Review workout' : 'Next exercise';
     }
     const next = stage.querySelector('[data-rest-next]');
-    if (next) next.textContent = nextPreviewFor(stage);
+    if (next) next.textContent = nextPreviewFor(stage, {afterCompletedSet: true});
+    if (nextStageTitle) nextStageTitle.textContent = nextPreviewFor(stage, {afterCompletedSet: true});
   }
 
   function endRest() {
@@ -516,12 +594,12 @@
     if (!finished) return;
     if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1, {scroll: true});
     else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-      behavior: 'smooth',
+      behavior: scrollBehavior(),
       block: 'center'
     });
   }
 
-  function applyFeedback(choice) {
+  function applyFeedback(choice, {persist = true} = {}) {
     const stage = stages[stageIndex];
     const set = feedbackSet || currentCompletedSet(stage);
     if (!set || !stage) return;
@@ -534,8 +612,8 @@
 
     if (choice === 'pain') {
       if (pain) pain.checked = true;
-      queueAutosave();
-      showPainStop(stage);
+      if (persist) queueAutosave();
+      showPainStop(stage, {persist});
       return;
     }
 
@@ -562,7 +640,7 @@
     }
     const continueButton = feedbackPanel?.querySelector('[data-feedback-continue]');
     if (continueButton) continueButton.disabled = false;
-    queueAutosave();
+    if (persist) queueAutosave();
   }
 
   function initCardioTimers() {
@@ -704,18 +782,24 @@
     && restoredUiState.__pain_stop_item === restoredStage?.dataset.itemId
   ) {
     feedbackSet = currentCompletedSet(restoredStage);
-    showPainStop(restoredStage);
+    showPainStop(restoredStage, {persist: false});
   } else if (reviewState === 'strength-feedback' || draftPhase === 'SET_FEEDBACK') {
     showFeedback(restoredStage, currentCompletedSet(restoredStage));
     if (restoredUiState.__feedback_choice) {
-      applyFeedback(restoredUiState.__feedback_choice);
+      // Restoring is a read: writing here races the previous page's hide-autosave (409).
+      applyFeedback(restoredUiState.__feedback_choice, {persist: false});
     }
   } else if (reviewState === 'strength-rest' || draftPhase === 'REST_TIMER') {
     feedbackSet = currentCompletedSet(restoredStage);
-    const remaining = Object.prototype.hasOwnProperty.call(restoredUiState, '__rest_remaining')
-      ? restoredUiState.__rest_remaining
+    const hasRemaining = Object.prototype.hasOwnProperty.call(restoredUiState, '__rest_remaining');
+    const savedAt = Number(restoredUiState.__rest_saved_at || 0);
+    const elapsedSeconds = restoredUiState.__rest_running === true && savedAt > 0
+      ? Math.max(0, Math.round((Date.now() - savedAt) / 1000))
+      : 0;
+    const remaining = hasRemaining
+      ? Math.max(0, Number(restoredUiState.__rest_remaining || 0) - elapsedSeconds)
       : null;
-    showRest(restoredStage, remaining);
+    showRest(restoredStage, remaining, {persist: false});
   }
 
   for (const input of formInputs) {
@@ -814,7 +898,7 @@
       window.setTimeout(() => {
         if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1);
         else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-          behavior: 'smooth',
+          behavior: scrollBehavior(),
           block: 'center'
         });
       }, 120);
@@ -828,7 +912,7 @@
       queueAutosave();
       if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1, {scroll: true});
       else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-        behavior: 'smooth',
+        behavior: scrollBehavior(),
         block: 'center'
       });
     });
@@ -839,7 +923,7 @@
     endRest();
     if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1, {scroll: true});
     else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-      behavior: 'smooth',
+      behavior: scrollBehavior(),
       block: 'center'
     });
   });
@@ -882,7 +966,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') void autosave();
+    if (document.visibilityState === 'hidden' && (dirty || pendingSave)) void autosave();
   });
   completeButton?.addEventListener('click', () => void completeWorkout());
 })();

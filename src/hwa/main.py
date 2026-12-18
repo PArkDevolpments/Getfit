@@ -83,7 +83,10 @@ def create_app(
             "form-action 'self'; "
             "frame-ancestors 'self'",
         )
-        if request.url.path.startswith("/api/"):
+        # Stateful pages (workout player, Today, history) render per-person draft state, so a
+        # back/forward navigation must never replay a stale copy. Static assets stay cacheable.
+        is_html = response.headers.get("content-type", "").startswith("text/html")
+        if request.url.path.startswith("/api/") or is_html:
             response.headers.setdefault("Cache-Control", "no-store")
         return response
     application.mount(

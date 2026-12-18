@@ -204,3 +204,19 @@ def test_workout_script_has_version_conflict_and_idempotent_completion_guards() 
     assert "idempotency_key" in script
     assert "complete:" in script
     assert "crypto.randomUUID" not in script
+
+
+def test_stateful_html_pages_are_never_cached_but_static_assets_may_be(tmp_path) -> None:
+    """Back/forward to /workout must not replay a stale draft render (QA M2)."""
+
+    client, engine = _client(tmp_path)
+    try:
+        for path in ("/workout", "/"):
+            response = client.get(path)
+            assert response.headers["content-type"].startswith("text/html"), path
+            assert response.headers["cache-control"] == "no-store", path
+        assert client.get("/api/v1/workouts/drafts/active").headers["cache-control"] == "no-store"
+        assert client.get("/static/workout.js").headers.get("cache-control") != "no-store"
+    finally:
+        client.close()
+        engine.dispose()
