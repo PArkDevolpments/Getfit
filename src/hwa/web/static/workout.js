@@ -28,6 +28,9 @@
   let saveTimer = null;
   let saving = false;
   let pendingSave = false;
+  // True while local edits have not been sent. A hide/refresh must not write when nothing
+  // changed: a no-op PUT bumps the server version and makes the reloaded page stale (409).
+  let dirty = false;
   let stageIndex = 0;
   let paused = false;
   let restSeconds = 0;
@@ -36,6 +39,10 @@
   let feedbackSet = null;
   let restoredUiState = {};
   const cardioTimers = [];
+
+  // Honour prefers-reduced-motion for every programmatic scroll.
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const scrollBehavior = () => (reducedMotion.matches ? 'auto' : 'smooth');
 
   const valueOf = (name) => document.querySelector(`[name="${name}"]`);
   const optionalNumber = (element) => {
@@ -95,6 +102,9 @@
       pendingSave = true;
       return;
     }
+    if (saveTimer) window.clearTimeout(saveTimer);
+    saveTimer = null;
+    dirty = false;
     saving = true;
     if (saveStatus) saveStatus.textContent = 'Saving…';
     try {
@@ -135,6 +145,7 @@
       player.dataset.draftVersion = String(version);
       if (saveStatus) saveStatus.textContent = 'Saved';
     } catch (_) {
+      dirty = true;
       if (saveStatus) saveStatus.textContent = 'Save failed · draft unchanged';
     } finally {
       saving = false;
@@ -147,6 +158,7 @@
 
   function queueAutosave() {
     if (reviewMode) return;
+    dirty = true;
     if (saveTimer) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void autosave(), 350);
   }
@@ -291,14 +303,18 @@
     if (label && current) label.textContent = current.dataset.setNumber || '1';
   }
 
-  function nextPreviewFor(stage) {
+  // `afterCompletedSet` is true while resting: the set just finished is complete, so the
+  // next set is simply the first incomplete one. Outside rest the player is on the current
+  // set and the next set is the first incomplete set after it. Deriving this from completion
+  // state (not from the transient is-current-set marker) keeps it identical after a refresh.
+  function nextPreviewFor(stage, {afterCompletedSet = false} = {}) {
     if (stage.dataset.kind === 'STRENGTH') {
       const sets = [...stage.querySelectorAll('.set-entry')];
-      const current = stage.querySelector('.set-entry.is-current-set');
-      const currentNumber = Number(current?.dataset.setNumber || 0);
+      const currentNumber = afterCompletedSet
+        ? 0
+        : Number(stage.querySelector('.set-entry.is-current-set')?.dataset.setNumber || 0);
       const nextSet = sets.find(
-        (set) => Number(set.dataset.setNumber) > currentNumber
-          && !set.querySelector('input[name$="-completed"]')?.checked,
+        (set) => Number(set.dataset.setNumber) > currentNumber && !isSetCompleted(set),
       );
       if (nextSet) {
         return `${stage.dataset.stageTitle} · Set ${nextSet.dataset.setNumber} of ${sets.length}`;
@@ -346,7 +362,7 @@
       restLabel.textContent = 'Rest timer is available whenever you need it.';
     }
 
-    if (scroll) active.scrollIntoView({behavior: 'smooth', block: 'start'});
+    if (scroll) active.scrollIntoView({behavior: scrollBehavior(), block: 'start'});
     if (persist) queueAutosave();
   }
 
@@ -439,9 +455,10 @@
     if (continueButton) continueButton.disabled = true;
     const stack = stage.querySelector('.set-stack');
     if (stack) stack.setAttribute('aria-hidden', 'true');
+    if (nextStageTitle) nextStageTitle.textContent = nextPreviewFor(stage, {afterCompletedSet: true});
   }
 
-  function showPainStop(stage) {
+  function showPainStop(stage, {persist = true} = {}) {
     if (!stage) return;
     clearRestInterval();
     player.classList.remove('is-set-feedback', 'is-resting');
@@ -453,10 +470,10 @@
     if (mainRestPanel) mainRestPanel.hidden = true;
     if (painPanel) painPanel.hidden = false;
     stage.querySelector('.set-stack')?.setAttribute('aria-hidden', 'true');
-    queueAutosave();
+    if (persist) queueAutosave();
   }
 
-  function showRest(stage, remaining = null) {
+  function showRest(stage, remaining = null, {persist = true} = {}) {
     if (!stage) return;
     player.classList.remove('is-set-feedback', 'is-pain-stop');
     player.classList.add('is-resting');
@@ -476,7 +493,7 @@
       : Math.max(0, Number(remaining) || 0);
     renderRestTimer();
     if (restRemaining > 0) startRestTimer();
-    if (remaining === null) queueAutosave();
+    if (remaining === null && persist) queueAutosave();
   }
 
   function updateRestCopy(stage) {
@@ -487,7 +504,8 @@
       action.textContent = !finished ? 'Start next set' : lastStage ? 'Review workout' : 'Next exercise';
     }
     const next = stage.querySelector('[data-rest-next]');
-    if (next) next.textContent = nextPreviewFor(stage);
+    if (next) next.textContent = nextPreviewFor(stage, {afterCompletedSet: true});
+    if (nextStageTitle) nextStageTitle.textContent = nextPreviewFor(stage, {afterCompletedSet: true});
   }
 
   function endRest() {
@@ -516,12 +534,12 @@
     if (!finished) return;
     if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1, {scroll: true});
     else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-      behavior: 'smooth',
+      behavior: scrollBehavior(),
       block: 'center'
     });
   }
 
-  function applyFeedback(choice) {
+  function applyFeedback(choice, {persist = true} = {}) {
     const stage = stages[stageIndex];
     const set = feedbackSet || currentCompletedSet(stage);
     if (!set || !stage) return;
@@ -534,8 +552,8 @@
 
     if (choice === 'pain') {
       if (pain) pain.checked = true;
-      queueAutosave();
-      showPainStop(stage);
+      if (persist) queueAutosave();
+      showPainStop(stage, {persist});
       return;
     }
 
@@ -562,7 +580,7 @@
     }
     const continueButton = feedbackPanel?.querySelector('[data-feedback-continue]');
     if (continueButton) continueButton.disabled = false;
-    queueAutosave();
+    if (persist) queueAutosave();
   }
 
   function initCardioTimers() {
@@ -704,18 +722,19 @@
     && restoredUiState.__pain_stop_item === restoredStage?.dataset.itemId
   ) {
     feedbackSet = currentCompletedSet(restoredStage);
-    showPainStop(restoredStage);
+    showPainStop(restoredStage, {persist: false});
   } else if (reviewState === 'strength-feedback' || draftPhase === 'SET_FEEDBACK') {
     showFeedback(restoredStage, currentCompletedSet(restoredStage));
     if (restoredUiState.__feedback_choice) {
-      applyFeedback(restoredUiState.__feedback_choice);
+      // Restoring is a read: writing here races the previous page's hide-autosave (409).
+      applyFeedback(restoredUiState.__feedback_choice, {persist: false});
     }
   } else if (reviewState === 'strength-rest' || draftPhase === 'REST_TIMER') {
     feedbackSet = currentCompletedSet(restoredStage);
     const remaining = Object.prototype.hasOwnProperty.call(restoredUiState, '__rest_remaining')
       ? restoredUiState.__rest_remaining
       : null;
-    showRest(restoredStage, remaining);
+    showRest(restoredStage, remaining, {persist: false});
   }
 
   for (const input of formInputs) {
@@ -814,7 +833,7 @@
       window.setTimeout(() => {
         if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1);
         else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-          behavior: 'smooth',
+          behavior: scrollBehavior(),
           block: 'center'
         });
       }, 120);
@@ -828,7 +847,7 @@
       queueAutosave();
       if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1, {scroll: true});
       else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-        behavior: 'smooth',
+        behavior: scrollBehavior(),
         block: 'center'
       });
     });
@@ -839,7 +858,7 @@
     endRest();
     if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1, {scroll: true});
     else document.querySelector('.workout-summary-controls')?.scrollIntoView({
-      behavior: 'smooth',
+      behavior: scrollBehavior(),
       block: 'center'
     });
   });
@@ -882,7 +901,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') void autosave();
+    if (document.visibilityState === 'hidden' && (dirty || pendingSave)) void autosave();
   });
   completeButton?.addEventListener('click', () => void completeWorkout());
 })();
