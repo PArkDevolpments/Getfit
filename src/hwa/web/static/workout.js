@@ -248,8 +248,31 @@
     return completionInputs.length > 0 && completionInputs.every((input) => input.checked);
   }
 
+  function isSetCompleted(set) {
+    return Boolean(set?.querySelector('input[name$="-completed"]')?.checked);
+  }
+
+  function isStrengthStageFinished(stage) {
+    const sets = [...stage.querySelectorAll('.set-entry')];
+    return stage.dataset.kind === 'STRENGTH' && sets.length > 0 && sets.every(isSetCompleted);
+  }
+
+  // A finished set must never offer Complete Set again: it would re-run feedback and rest
+  // for evidence that is already recorded and make the player loop on the last set.
+  function syncCompleteSetButton(set) {
+    const button = set.querySelector('[data-complete-set]');
+    if (!button) return;
+    const done = isSetCompleted(set);
+    button.disabled = done;
+    const label = button.querySelector('span');
+    if (label) label.textContent = done ? 'Set complete' : 'Complete Set';
+  }
+
   function updateCurrentSet(stage) {
-    for (const set of stage.querySelectorAll('.set-entry')) set.classList.remove('is-current-set');
+    for (const set of stage.querySelectorAll('.set-entry')) {
+      set.classList.remove('is-current-set');
+      syncCompleteSetButton(set);
+    }
     if (stage.dataset.kind !== 'STRENGTH') return;
     const sets = [...stage.querySelectorAll('.set-entry')];
     const requestedSet = Number(player.dataset.currentSetNumber || 0);
@@ -284,7 +307,7 @@
     return stages[stageIndex + 1]?.dataset.stageTitle || 'Workout summary';
   }
 
-  function setActiveStage(index, {scroll = false} = {}) {
+  function setActiveStage(index, {scroll = false, persist = true} = {}) {
     if (!stages.length) return;
     stageIndex = Math.max(0, Math.min(index, stages.length - 1));
     for (const [position, stage] of stages.entries()) {
@@ -324,6 +347,7 @@
     }
 
     if (scroll) active.scrollIntoView({behavior: 'smooth', block: 'start'});
+    if (persist) queueAutosave();
   }
 
   function clearRestInterval() {
@@ -442,6 +466,7 @@
     if (feedbackPanel) feedbackPanel.hidden = true;
     if (mainRestPanel) mainRestPanel.hidden = false;
     if (painPanel) painPanel.hidden = true;
+    updateRestCopy(stage);
     const prescribed = Number(stage.dataset.restSeconds || 90);
     restSeconds = remaining === null
       ? prescribed
@@ -451,7 +476,18 @@
       : Math.max(0, Number(remaining) || 0);
     renderRestTimer();
     if (restRemaining > 0) startRestTimer();
-    queueAutosave();
+    if (remaining === null) queueAutosave();
+  }
+
+  function updateRestCopy(stage) {
+    const finished = isStrengthStageFinished(stage);
+    const lastStage = stageIndex >= stages.length - 1;
+    const action = stage.querySelector('[data-end-rest] span');
+    if (action) {
+      action.textContent = !finished ? 'Start next set' : lastStage ? 'Review workout' : 'Next exercise';
+    }
+    const next = stage.querySelector('[data-rest-next]');
+    if (next) next.textContent = nextPreviewFor(stage);
   }
 
   function endRest() {
@@ -469,6 +505,20 @@
       updateCurrentSet(stage);
       if (nextStageTitle) nextStageTitle.textContent = nextPreviewFor(stage);
     }
+    queueAutosave();
+  }
+
+  // "Start next set": continue within the exercise, or move on once its final set is done.
+  function finishRest() {
+    const stage = stages[stageIndex];
+    const finished = Boolean(stage) && isStrengthStageFinished(stage);
+    endRest();
+    if (!finished) return;
+    if (stageIndex < stages.length - 1) setActiveStage(stageIndex + 1, {scroll: true});
+    else document.querySelector('.workout-summary-controls')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center'
+    });
   }
 
   function applyFeedback(choice) {
@@ -646,7 +696,7 @@
   restoreStateData();
   for (const set of document.querySelectorAll('.set-entry')) syncEffortPreset(set);
   initCardioTimers();
-  setActiveStage(initialStageIndex());
+  setActiveStage(initialStageIndex(), {persist: false});
 
   const restoredStage = stages[stageIndex];
   if (
@@ -717,7 +767,17 @@
       const stage = button.closest('.strength-item');
       const completed = set?.querySelector('input[name$="-completed"]');
       if (!set || !stage || !completed) return;
+      // Advance exactly once: only the current, not-yet-completed set can be completed, and
+      // never while feedback / rest / pain handling for a previous completion is in progress.
+      if (
+        completed.checked
+        || !set.classList.contains('is-current-set')
+        || player.classList.contains('is-set-feedback')
+        || player.classList.contains('is-resting')
+        || player.classList.contains('is-pain-stop')
+      ) return;
       completed.checked = true;
+      syncCompleteSetButton(set);
       queueAutosave();
       const preset = set.querySelector('[data-effort-preset][aria-pressed="true"]');
       if (preset) showRest(stage);
@@ -818,7 +878,7 @@
     button.addEventListener('click', addRestTime);
   }
   for (const button of document.querySelectorAll('[data-end-rest]')) {
-    button.addEventListener('click', endRest);
+    button.addEventListener('click', finishRest);
   }
 
   document.addEventListener('visibilitychange', () => {
