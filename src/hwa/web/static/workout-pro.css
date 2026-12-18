@@ -1892,3 +1892,9 @@
     margin-top: clamp(6px, calc((var(--getfit-usable-h, 760px) - 620px) * .12), 28px) !important;
   }
 }
+
+/* The legacy dark-panel timer colour (#effaff) was left on the light hero panel at
+   tablet/desktop widths, rendering the countdown near-invisible (WCAG AA failure). */
+.cardio-timer--hero .cardio-timer__display {
+  color: var(--pro-ink) !important;
+}

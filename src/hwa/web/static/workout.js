@@ -38,6 +38,7 @@
   let restInterval = null;
   let feedbackSet = null;
   let restoredUiState = {};
+  let rebaseAttempted = false;
   const cardioTimers = [];
 
   // Honour prefers-reduced-motion for every programmatic scroll.
@@ -71,6 +72,10 @@
     if (player.classList.contains('is-resting')) {
       state.__rest_remaining = restRemaining;
       state.__rest_total = restSeconds;
+      // The remaining value is only persisted at checkpoints, so record when it was true
+      // and whether the clock was running; a refresh then resumes at the real time left.
+      state.__rest_saved_at = Date.now();
+      state.__rest_running = Boolean(restInterval);
     }
     const selectedFeedback = stages[stageIndex]?.querySelector(
       '[data-set-feedback][aria-pressed="true"]',
@@ -93,6 +98,46 @@
       if (!input.name || !Object.prototype.hasOwnProperty.call(state, input.name)) continue;
       if (input.type === 'checkbox') input.checked = state[input.name] === true;
       else input.value = String(state[input.name] ?? '');
+    }
+  }
+
+  const isEmptyValue = (value) => value === false || value === '' || value === null
+    || value === undefined;
+
+  // Adopt the newer server draft's evidence into this page if (and only if) every value the
+  // server holds is either identical to ours or missing here. Never overwrites a differing
+  // non-empty value, so optimistic concurrency still protects real divergence.
+  async function rebaseOntoServerDraft() {
+    try {
+      const response = await fetch(player.dataset.autosaveUrl.replace(/\/[^/]+$/, '/active'), {
+        cache: 'no-store',
+        headers: {Accept: 'application/json'}
+      });
+      if (!response.ok) return false;
+      const server = await response.json();
+      if (server.draft_id !== player.dataset.draftId || Number(server.version) <= version) {
+        return false;
+      }
+      const serverState = server.snapshot?.state_data || {};
+      const local = collectStateData();
+      const adoptions = [];
+      for (const [name, value] of Object.entries(serverState)) {
+        if (name.startsWith('__') || isEmptyValue(value)) continue;
+        if (local[name] === value) continue;
+        const input = valueOf(name);
+        if (!input || !isEmptyValue(local[name])) return false;
+        adoptions.push([input, value]);
+      }
+      for (const [input, value] of adoptions) {
+        if (input.type === 'checkbox') input.checked = value === true;
+        else input.value = String(value);
+      }
+      version = Number(server.version);
+      player.dataset.draftVersion = String(version);
+      if (stages[stageIndex]) updateCurrentSet(stages[stageIndex]);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -133,6 +178,15 @@
       if (response.status === 409) {
         const detail = await response.json().catch(() => ({}));
         if (detail?.detail?.code === 'DRAFT_VERSION_CONFLICT') {
+          // A save from the previous page instance (refresh) can land after this page was
+          // rendered. Rebase once onto the newer server draft when nothing contradicts it;
+          // a genuine divergence still locks the inputs below.
+          if (!rebaseAttempted && await rebaseOntoServerDraft()) {
+            rebaseAttempted = true;
+            dirty = true;
+            pendingSave = true;
+            return;
+          }
           if (saveStatus) saveStatus.textContent = 'Changed elsewhere · reload to continue';
           for (const input of formInputs) input.disabled = true;
           if (completeButton) completeButton.disabled = true;
@@ -142,6 +196,7 @@
       if (!response.ok) throw new Error('AUTOSAVE_FAILED');
       const saved = await response.json();
       version = Number(saved.version);
+      rebaseAttempted = false;
       player.dataset.draftVersion = String(version);
       if (saveStatus) saveStatus.textContent = 'Saved';
     } catch (_) {
@@ -287,7 +342,12 @@
     }
     if (stage.dataset.kind !== 'STRENGTH') return;
     const sets = [...stage.querySelectorAll('.set-entry')];
-    const requestedSet = Number(player.dataset.currentSetNumber || 0);
+    // The saved current set belongs only to the stage it was saved on, and is consumed
+    // once: otherwise it would override the first-incomplete rule on every later exercise.
+    const requestedSet = Number(player.dataset.currentSequence || 0) === Number(stage.dataset.sequence || -1)
+      ? Number(player.dataset.currentSetNumber || 0)
+      : 0;
+    if (requestedSet) delete player.dataset.currentSetNumber;
     const requested = requestedSet
       ? sets.find((set) => Number(set.dataset.setNumber) === requestedSet)
       : null;
@@ -731,8 +791,13 @@
     }
   } else if (reviewState === 'strength-rest' || draftPhase === 'REST_TIMER') {
     feedbackSet = currentCompletedSet(restoredStage);
-    const remaining = Object.prototype.hasOwnProperty.call(restoredUiState, '__rest_remaining')
-      ? restoredUiState.__rest_remaining
+    const hasRemaining = Object.prototype.hasOwnProperty.call(restoredUiState, '__rest_remaining');
+    const savedAt = Number(restoredUiState.__rest_saved_at || 0);
+    const elapsedSeconds = restoredUiState.__rest_running === true && savedAt > 0
+      ? Math.max(0, Math.round((Date.now() - savedAt) / 1000))
+      : 0;
+    const remaining = hasRemaining
+      ? Math.max(0, Number(restoredUiState.__rest_remaining || 0) - elapsedSeconds)
       : null;
     showRest(restoredStage, remaining, {persist: false});
   }

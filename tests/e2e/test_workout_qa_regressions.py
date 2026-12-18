@@ -11,6 +11,8 @@ P3  scrollIntoView ignored prefers-reduced-motion; the technique link was a smal
 Fixtures are shared with test_workout_set_progression (synthetic DB, real app, Chromium).
 """
 
+import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -186,3 +188,190 @@ def test_focus_indicator_is_visible_on_keyboard_focus(page: Any) -> None:
     )
     assert outline[0] != "none"
     assert outline[1] >= 2
+
+
+def _reload(page: Any) -> None:
+    page.reload()
+    page.wait_for_selector("#workout-player")
+
+
+def test_refresh_mid_exercise_does_not_start_later_exercises_on_set_two(
+    page: Any, live: _Live
+) -> None:
+    """QA B1: a saved set number belongs to its own exercise and must not leak onward."""
+
+    first = _state(page)
+    _finish_current_set(page)  # set 1 done; cursor saved on set 2
+    page.wait_for_timeout(AUTOSAVE_SETTLE_MS)
+    assert live.active_snapshot()["current_set_number"] == 2
+    _reload(page)
+    assert _state(page)["current"] == 2
+    _finish_current_set(page)  # final set -> next exercise
+
+    for expected_index in (first["index"] + 1, first["index"] + 2):
+        state = _state(page)
+        assert state["index"] == expected_index
+        assert state["completed"] == [False, False]
+        assert state["current"] == 1, f"{state['title']} must open on set 1"
+        page.wait_for_timeout(AUTOSAVE_SETTLE_MS)
+        _reload(page)  # persists across another reload
+        state = _state(page)
+        assert (state["index"], state["current"]) == (expected_index, 1)
+        _finish_current_set(page)
+        assert _state(page)["current"] == 2
+        _finish_current_set(page)
+
+    # Evidence kept in order: every set of the three exercises is recorded exactly once.
+    page.wait_for_timeout(AUTOSAVE_SETTLE_MS)
+    state_data = live.active_snapshot()["state_data"]
+    completed = sorted(k for k, v in state_data.items() if k.endswith("-completed") and v is True)
+    assert len(completed) == 6 and len(set(completed)) == 6
+
+
+def test_late_landing_save_from_previous_page_rebases_instead_of_conflicting(
+    page: Any, live: _Live
+) -> None:
+    """QA M1: the old page's save lands after the new page rendered (simulated latency).
+
+    The server draft gains evidence the freshly rendered page does not show. The next
+    action must rebase onto it: no HTTP 409 lock, no lost set, no duplicated set.
+    """
+
+    draft = live.call("GET", "/api/v1/workouts/drafts/active")
+    names = [
+        n for n in page.evaluate(
+            "() => [...document.querySelectorAll('.workout-item input')].map(i => i.name)"
+        ) if n.endswith("-set-1-completed")
+    ]
+    first_set_one = names[0]
+    late = {
+        "expected_version": draft["version"],
+        "snapshot": {**draft["snapshot"], "state_data": {first_set_one: True}},
+        "saved_at": "2026-12-14T10:05:00Z",
+    }
+    live.call("PUT", f"/api/v1/workouts/drafts/{draft['draft_id']}", late)  # lands late
+
+    # The page still shows its stale render; the user's next action is a different set.
+    assert _state(page)["completed"] == [False, False]
+    page.evaluate(
+        "(name) => { const i = document.querySelector('[name=\"' + name + '\"]');"
+        " i.checked = true; i.dispatchEvent(new Event('change', {bubbles: true})); }",
+        first_set_one.replace("set-1", "set-2"),
+    )
+    page.wait_for_timeout(AUTOSAVE_SETTLE_MS * 2)
+
+    status = page.locator("#save-status").inner_text()
+    assert "Changed elsewhere" not in status
+    assert page.locator(".workout-item input:disabled").count() == 0
+    saved = live.active_snapshot()["state_data"]
+    assert saved[first_set_one] is True
+    assert saved[first_set_one.replace("set-1", "set-2")] is True
+    assert _state(page)["completed"] == [True, True]
+
+
+def test_genuine_divergence_still_locks_inputs_on_version_conflict(
+    page: Any, live: _Live
+) -> None:
+    """Concurrency is not weakened: contradicting non-empty values are never overwritten."""
+
+    draft = live.call("GET", "/api/v1/workouts/drafts/active")
+    reps = next(
+        n for n in page.evaluate(
+            "() => [...document.querySelectorAll('.workout-item input')].map(i => i.name)"
+        ) if n.endswith("-set-1-reps")
+    )
+    live.call(
+        "PUT",
+        f"/api/v1/workouts/drafts/{draft['draft_id']}",
+        {
+            "expected_version": draft["version"],
+            "snapshot": {**draft["snapshot"], "state_data": {reps: "11"}},
+            "saved_at": "2026-12-14T10:05:00Z",
+        },
+    )
+    page.evaluate(
+        "(name) => { const i = document.querySelector('[name=\"' + name + '\"]');"
+        " i.value = '8'; i.dispatchEvent(new Event('input', {bubbles: true})); }",
+        reps,
+    )
+    page.wait_for_timeout(AUTOSAVE_SETTLE_MS * 2)
+
+    assert "Changed elsewhere" in page.locator("#save-status").inner_text()
+    assert live.active_snapshot()["state_data"][reps] == "11"
+
+
+def test_back_navigation_to_workout_refetches_fresh_state(page: Any, live: _Live) -> None:
+    """QA M2: the HTML is served no-store so history navigation cannot show a stale draft."""
+
+    _finish_current_set(page)
+    page.wait_for_timeout(AUTOSAVE_SETTLE_MS)
+    page.goto(live.base + "/progress")
+    page.go_back()
+    page.wait_for_selector("#workout-player")
+    assert _state(page)["completed"] == [True, False]
+    version = int(page.locator("#workout-player").get_attribute("data-draft-version"))
+    assert version == live.call("GET", "/api/v1/workouts/drafts/active")["version"]
+
+
+def test_rest_timer_after_refresh_accounts_for_time_elapsed_since_last_checkpoint(
+    page: Any, live: _Live
+) -> None:
+    """Remaining rest is only checkpointed every 15 s; a refresh must not add that lag."""
+
+    _active(page, ".is-current-set [data-complete-set]").click()
+    _active(page, "[data-set-feedback=about-right]").click()
+    _active(page, "[data-feedback-continue]").click()
+    assert _state(page)["phase"] == "is-resting"
+    page.wait_for_timeout(AUTOSAVE_SETTLE_MS)
+
+    draft = live.call("GET", "/api/v1/workouts/drafts/active")
+    state_data = dict(draft["snapshot"]["state_data"])
+    state_data.update(
+        __rest_remaining=60,
+        __rest_total=90,
+        __rest_running=True,
+        __rest_saved_at=int(time.time() * 1000) - 40_000,  # checkpoint was 40 s ago
+    )
+    live.call(
+        "PUT",
+        f"/api/v1/workouts/drafts/{draft['draft_id']}",
+        {
+            "expected_version": draft["version"],
+            "snapshot": {**draft["snapshot"], "state_data": state_data},
+            "saved_at": datetime.now(UTC).isoformat(),
+        },
+    )
+    _reload(page)
+
+    assert _state(page)["phase"] == "is-resting"
+    minutes, seconds = page.locator("[data-rest-display]:visible").first.inner_text().split(":")
+    remaining = int(minutes) * 60 + int(seconds)
+    assert 15 <= remaining <= 21, f"expected ~20 s left, got {remaining}s"
+
+
+def _luminance(rgb: list[int]) -> float:
+    channels = [c / 255 for c in rgb]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+@pytest.mark.parametrize(("width", "height"), [(390, 844), (820, 1180), (1280, 800)])
+def test_cardio_countdown_meets_wcag_aa_contrast(page: Any, width: int, height: int) -> None:
+    page.set_viewport_size({"width": width, "height": height})
+    page.wait_for_timeout(300)
+    # Reach the cardio stage regardless of viewport chrome.
+    page.evaluate(
+        "() => document.querySelector('.workout-stage[data-kind=CARDIO]')"
+        "?.closest('#workout-player') && [...document.querySelectorAll('.workout-stage')]"
+        ".forEach(s => { s.hidden = s.dataset.kind !== 'CARDIO' || s.dataset.sequence !== "
+        "String(Math.min(...[...document.querySelectorAll('.workout-stage[data-kind=CARDIO]')]"
+        ".map(c => Number(c.dataset.sequence)))); })"
+    )
+    colour = page.evaluate(
+        "() => { const e = [...document.querySelectorAll('.cardio-timer__display')]"
+        ".find(x => x.offsetParent); return getComputedStyle(e).color.match(/\\d+/g)"
+        ".slice(0, 3).map(Number); }"
+    )
+    background = [255, 253, 248]  # light card surface behind the hero timer
+    lighter, darker = sorted((_luminance(colour), _luminance(background)), reverse=True)
+    assert (lighter + 0.05) / (darker + 0.05) >= 4.5, f"countdown colour {colour} on card"
