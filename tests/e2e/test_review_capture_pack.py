@@ -225,7 +225,7 @@ def test_review_pack_counts_only_visible_or_rendered_visual_evidence() -> None:
     assert "accessibility: collectAccessibilityMetadata(documentRef)" in script
     assert "visible_text: sanitizeReviewText(visibleText)" in script
     assert "const allRendered = (...selectors)" in script
-    assert "rendered('.weekly-goal')" in script
+    assert "isRendered(goalNode, documentRef)" in script
     assert "allRendered('.week-status-dots', '.weekly-cardio')" in script
     assert "rendered('input[name*=\"-reps\"]')" in script
     assert "rendered('.set-effort-panel summary')" in script
@@ -250,6 +250,12 @@ def test_review_pack_sanitises_ingress_and_internal_identifiers() -> None:
     assert "label: sanitizeReviewText(label)" in script
     assert "value: value ? sanitizeReviewText(value) : null" in script
     assert "visible_text: sanitizeReviewText(visibleText)" in script
+    assert "title: documentRef?.title ? sanitizeReviewText(documentRef.title) : null" in script
+    assert "function sanitizeClonedAttributes" in script
+    assert "sanitizeClonedAttributes(clonedBody)" in script
+    assert "'data-autosave-url'" in script
+    assert "'data-complete-url'" in script
+    assert "'data-draft-id'" in script
     assert "window.GetfitReviewCapture = Object.freeze({" in script
 
 
@@ -259,9 +265,10 @@ def test_mobile_cardio_keeps_secondary_controls_without_competing_with_completio
 
     assert ".workout-player.is-cardio-stage .workout-command-bar" in controls
     assert ".workout-player.is-strength-stage .workout-command-bar" in controls
+    assert controls.count(":not(.is-set-feedback):not(.is-resting):not(.is-pain-stop)") >= 2
     assert "grid-template-columns: repeat(3, minmax(0, 1fr)) !important" in controls
     assert "min-height: 44px !important" in controls
-    assert "display: none !important" in controls  # Next stays out of the card's way
+    assert "#next-stage {\n    display: none !important;" in controls
     assert 'aria-label="Stop workout and keep it saved"' in workout
 
 

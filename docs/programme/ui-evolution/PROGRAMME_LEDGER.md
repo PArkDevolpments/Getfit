@@ -80,9 +80,12 @@ Branch: `fix/0140-review-evidence-mobile-controls` (baseline `c4d4443`).
 - Independent PR #102 completion QA: exactly one event and one immutable revision after a
   full workout, no active draft, one idempotency receipt.
 - Local deterministic review pack: 72 captures, zero automated FAIL statuses; STRENGTH-09 and
-  REGRESSION-05 pass on every phone/tablet/desktop sample; review content has no ingress,
-  UUID or person-id leakage. TODAY-06/07 remain REVIEW_REQUIRED at <=820px because the
-  approved 0.1.27 focus rule hides weekly evidence there (#77 owns the responsive contract).
+  REGRESSION-05 pass on every phone/tablet/desktop sample; no SVG/JSON/HTML/text file has
+  ingress, UUID or person-id leakage. TODAY-06/07 remain REVIEW_REQUIRED at <=820px because
+  the approved 0.1.27 focus rule hides weekly evidence there (#77 owns the contract).
+- Independent Claude Sonnet review of `7ae9581` found two blocking defects (state-leaking
+  phone controls; screenshot attribute/text leakage). Both are fixed; re-review of the new
+  exact revision remains required before merge.
 - Durable audit: `0.1.40-audit-and-completion-log.md`.
 - Release gate F: BLOCKED pending independent review, PR CI and release-target verification.
 

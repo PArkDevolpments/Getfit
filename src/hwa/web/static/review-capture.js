@@ -61,7 +61,46 @@
     return String(value ?? '')
       .replace(INGRESS_SEGMENT, '[ingress-route]')
       .replace(UUID_PATTERN, '[uuid]')
-      .replace(/\b(hwa|pep|menu|health)_person_id\b/gi, '[person-id]');
+      .replace(
+        /\b(?:hwa|pep|menu|health)(?:_profile)?_person_id\b(?:\s*[:=]\s*[A-Za-z0-9_-]+)?/gi,
+        '[person-id]',
+      )
+      .replace(/\bperson_id\b(?:\s*[:=]\s*[A-Za-z0-9_-]+)?/gi, '[person-id]');
+  }
+
+  const PRIVATE_ATTRIBUTES = new Set([
+    'name',
+    'data-autosave-url',
+    'data-complete-url',
+    'data-draft-id',
+    'data-programme-day-id',
+    'data-item-id',
+    'data-effort-manual-name',
+  ]);
+
+  function sanitizeClonedAttributes(root) {
+    const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
+    for (const node of nodes) {
+      for (const attribute of Array.from(node.attributes || [])) {
+        const name = attribute.name.toLowerCase();
+        if (PRIVATE_ATTRIBUTES.has(name)) {
+          node.removeAttribute(attribute.name);
+          continue;
+        }
+        const cleaned = sanitizeReviewText(attribute.value);
+        if (cleaned !== attribute.value) {
+          node.setAttribute(attribute.name, cleaned);
+        }
+      }
+    }
+    const ownerDocument = root.ownerDocument;
+    const walker = ownerDocument.createTreeWalker(root, window.NodeFilter.SHOW_TEXT);
+    let textNode = walker.nextNode();
+    while (textNode) {
+      const cleaned = sanitizeReviewText(textNode.nodeValue || '');
+      if (cleaned !== textNode.nodeValue) textNode.nodeValue = cleaned;
+      textNode = walker.nextNode();
+    }
   }
 
   function getAcceptanceResults() {
@@ -369,7 +408,13 @@
   }
 
   function pageText(documentRef) {
-    return (documentRef?.body?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!documentRef?.body) return '';
+    if (!documentRef.__getfitVisibleText) {
+      documentRef.__getfitVisibleText = visiblePageText(documentRef)
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    return documentRef.__getfitVisibleText;
   }
 
   function visibilitySnapshot(node, documentRef) {
@@ -379,17 +424,22 @@
     if (forbiddenAncestor) {
       return {visible: false, reason: 'hidden-ancestor', rect: null};
     }
-    const style = documentRef.defaultView?.getComputedStyle(node);
-    if (!style) return {visible: false, reason: 'no-style', rect: null};
-    if (style.display === 'none') return {visible: false, reason: 'display-none', rect: null};
-    if (style.visibility === 'hidden' || style.visibility === 'collapse') {
-      return {visible: false, reason: 'visibility-hidden', rect: null};
-    }
-    if (Number.parseFloat(style.opacity || '1') <= 0) {
-      return {visible: false, reason: 'transparent', rect: null};
-    }
-    if (style.contentVisibility === 'hidden') {
-      return {visible: false, reason: 'content-visibility-hidden', rect: null};
+    let current = node;
+    while (current && current.nodeType === 1) {
+      const style = documentRef.defaultView?.getComputedStyle(current);
+      if (!style) return {visible: false, reason: 'no-style', rect: null};
+      if (style.display === 'none') return {visible: false, reason: 'display-none', rect: null};
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return {visible: false, reason: 'visibility-hidden', rect: null};
+      }
+      if (Number.parseFloat(style.opacity || '1') <= 0) {
+        return {visible: false, reason: 'transparent', rect: null};
+      }
+      if (style.contentVisibility === 'hidden') {
+        return {visible: false, reason: 'content-visibility-hidden', rect: null};
+      }
+      if (current === documentRef.body) break;
+      current = current.parentElement;
     }
     const rect = node.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
@@ -474,7 +524,7 @@
       source_path: sanitizeReviewPath(identity.path),
       source_review_state: identity.review_state,
       source_media_tab: identity.media_tab,
-      title: documentRef?.title || null,
+      title: documentRef?.title ? sanitizeReviewText(documentRef.title) : null,
       headings,
       controls,
       accessibility: collectAccessibilityMetadata(documentRef),
@@ -649,6 +699,14 @@
       );
     }
     if (criterionId === 'TODAY-06') {
+      const weeklyNodes = documentRef.querySelectorAll('.week-status-dots, .weekly-cardio');
+      if (weeklyNodes.length < 2) {
+        return automatedResult(
+          'FAIL',
+          'Weekly status indicators or weekly cardio evidence are missing from the rendered Today page.',
+          profile,
+        );
+      }
       const weeklyEvidence = allRendered('.week-status-dots', '.weekly-cardio')
         && includes('Last workout');
       if (!weeklyEvidence && profile.width <= 820) {
@@ -665,7 +723,15 @@
       );
     }
     if (criterionId === 'TODAY-07') {
-      const weeklyGoal = rendered('.weekly-goal')
+      const goalNode = documentRef.querySelector('.weekly-goal');
+      if (!goalNode) {
+        return automatedResult(
+          'FAIL',
+          'The approved weekly goal card is missing from the rendered Today page.',
+          profile,
+        );
+      }
+      const weeklyGoal = isRendered(goalNode, documentRef)
         && includes('150 minutes of moderate activity')
         && /2\s*[-\u2013\u2014]\s*4 strength sessions/.test(text);
       if (!weeklyGoal && profile.width <= 820) {
@@ -699,26 +765,28 @@
       }
       if (criterionId === 'STRENGTH-01') {
         return automatedResult(
-          has('#workout-player[data-workout-state="active"]') ? 'PASS' : 'FAIL',
-          'Checked that the active workout player is rendered.',
+          rendered('#workout-player[data-workout-state="active"]') ? 'PASS' : 'FAIL',
+          'Checked that the active workout player is visibly rendered.',
           profile,
         );
       }
       if (criterionId === 'STRENGTH-02') {
-        const floorPress = Array.from(documentRef.querySelectorAll('.strength-item')).some(
-          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press'),
+        const floorPress = Array.from(documentRef.querySelectorAll('.strength-item')).find(
+          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press')
+            && isRendered(node, documentRef),
         );
         return automatedResult(
-          floorPress && has('.workout-progress') ? 'REVIEW_REQUIRED' : 'FAIL',
+          floorPress && rendered('.workout-progress') ? 'REVIEW_REQUIRED' : 'FAIL',
           floorPress
-            ? 'Floor Press and workout progress exist; dominance and coaching hierarchy require visual review.'
-            : 'Floor Press or workout progress was not found.',
+            ? 'Floor Press and workout progress are visibly rendered; dominance and coaching hierarchy require visual review.'
+            : 'A visible Floor Press or workout progress was not found.',
           profile,
         );
       }
       if (criterionId === 'STRENGTH-03') {
         const floorPress = Array.from(documentRef.querySelectorAll('.strength-item')).find(
-          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press'),
+          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press')
+            && isRendered(node, documentRef),
         );
         const floorText = floorPress?.textContent || '';
         const metrics = /10\s*reps/i.test(floorText)
@@ -734,7 +802,7 @@
       }
       if (criterionId === 'STRENGTH-04') {
         const completeSet = Array.from(
-          documentRef.querySelectorAll('button, label, span'),
+          documentRef.querySelectorAll('.complete-set-button'),
         ).some(
           (node) => /complete set/i.test((node.textContent || '').trim())
             && inViewport(node, documentRef, profile),
@@ -837,12 +905,13 @@
       const mediaUnavailable = includes('Media unavailable')
         || includes('Visual guide not yet approved');
       if (criterionId === 'TECH-01') {
-        const movementMedia = has('.exercise-phase img, .exercise-single-demo img');
+        const movementMedia = documentRef.querySelector('.exercise-phase img, .exercise-single-demo img');
+        const movementRendered = movementMedia && isRendered(movementMedia, documentRef);
         return automatedResult(
-          movementMedia && !mediaUnavailable ? 'REVIEW_REQUIRED' : 'FAIL',
-          movementMedia && !mediaUnavailable
-            ? 'Movement-specific local media is rendered; coaching quality requires visual review.'
-            : 'Movement-specific local technique media was not rendered.',
+          movementRendered && !mediaUnavailable ? 'REVIEW_REQUIRED' : 'FAIL',
+          movementRendered && !mediaUnavailable
+            ? 'Movement-specific local media is visibly rendered; coaching quality requires visual review.'
+            : 'Movement-specific local technique media was not visibly rendered.',
           profile,
         );
       }
@@ -857,11 +926,15 @@
         );
       }
       if (criterionId === 'TECH-03') {
+        const cue = documentRef.querySelector('.cue-list li');
+        const cueVisible = cue && isRendered(cue, documentRef);
+        const techniqueTab = documentRef.querySelector('[data-media-tab="technique"]');
+        const techniqueReachable = techniqueTab && isRendered(techniqueTab, documentRef);
         return automatedResult(
-          has('.cue-list li') ? 'REVIEW_REQUIRED' : 'FAIL',
-          has('.cue-list li')
-            ? 'Movement technique cues are present; coaching quality requires review.'
-            : 'No approved technique cue list was rendered.',
+          cueVisible || techniqueReachable ? 'REVIEW_REQUIRED' : 'FAIL',
+          cueVisible || techniqueReachable
+            ? 'Movement technique cues are visible or reachable from a visibly rendered Technique control; coaching quality requires review.'
+            : 'No visible technique cue list and no visibly rendered Technique control were found.',
           profile,
         );
       }
@@ -916,13 +989,16 @@
           documentRef,
           profile,
         );
+        const bikeRendered = isRendered(visibleBike, documentRef);
         return automatedResult(
-          bikeModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
-          bikeModelCorrect && liveTargetsVisible
-            ? 'Checked spin-bike cadence/resistance model and confirmed live targets fit above navigation.'
-            : bikeModelCorrect
-              ? 'Spin-bike model is correct, but live targets are clipped below the active viewport.'
-              : 'Spin-bike cadence/resistance model is invalid or contains treadmill-only fields.',
+          bikeRendered && bikeModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
+          bikeRendered && bikeModelCorrect && liveTargetsVisible
+            ? 'Checked visibly rendered spin-bike cadence/resistance model and confirmed live targets fit above navigation.'
+            : !bikeRendered
+              ? 'The active spin-bike stage is not visibly rendered.'
+              : bikeModelCorrect
+                ? 'Spin-bike model is correct, but live targets are clipped below the active viewport.'
+                : 'Spin-bike cadence/resistance model is invalid or contains treadmill-only fields.',
           profile,
         );
       }
@@ -942,13 +1018,16 @@
           documentRef,
           profile,
         );
+        const treadmillRendered = isRendered(visibleTreadmill, documentRef);
         return automatedResult(
-          treadmillModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
-          treadmillModelCorrect && liveTargetsVisible
-            ? 'Checked treadmill speed/incline model and confirmed live targets fit above navigation.'
-            : treadmillModelCorrect
-              ? 'Treadmill model is correct, but live targets are clipped below the active viewport.'
-              : 'Treadmill speed/incline model is invalid, exceeds the 20% equipment cap, or exposes bike-only cadence.',
+          treadmillRendered && treadmillModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
+          treadmillRendered && treadmillModelCorrect && liveTargetsVisible
+            ? 'Checked visibly rendered treadmill speed/incline model and confirmed live targets fit above navigation.'
+            : !treadmillRendered
+              ? 'The active treadmill stage is not visibly rendered.'
+              : treadmillModelCorrect
+                ? 'Treadmill model is correct, but live targets are clipped below the active viewport.'
+                : 'Treadmill speed/incline model is invalid, exceeds the 20% equipment cap, or exposes bike-only cadence.',
           profile,
         );
       }
@@ -1570,6 +1649,7 @@
     replaceExternalFrameState(clonedBody);
     removeNonVisualNodes(clonedBody);
     await inlineImages(documentRef.body, clonedBody);
+    sanitizeClonedAttributes(clonedBody);
 
     const css = collectCss(documentRef);
     const fullHeight = viewportOnly
@@ -2128,6 +2208,7 @@
   window.GetfitReviewCapture = Object.freeze({
     sanitizeReviewPath,
     sanitizeReviewText,
+    sanitizeClonedAttributes,
     visibilitySnapshot,
   });
 })();

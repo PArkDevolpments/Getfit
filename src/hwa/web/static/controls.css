@@ -547,8 +547,8 @@ button[aria-disabled="true"] {
    cardio stages. Complete Set, the timer and Complete Segment remain the primary
    actions above this compact row, so these stay visually secondary. */
 @media (max-width: 700px) {
-  .workout-player.is-strength-stage .workout-command-bar,
-  .workout-player.is-cardio-stage .workout-command-bar {
+  .workout-player.is-strength-stage:not(.is-set-feedback):not(.is-resting):not(.is-pain-stop) .workout-command-bar,
+  .workout-player.is-cardio-stage:not(.is-set-feedback):not(.is-resting):not(.is-pain-stop) .workout-command-bar {
     display: grid !important;
     grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
     position: static !important;

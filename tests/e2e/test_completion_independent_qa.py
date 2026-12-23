@@ -277,7 +277,13 @@ _PHONE_VIEWPORTS = (
 
 @pytest.mark.parametrize(
     "state",
-    ["strength-active", "bike-finisher", "treadmill", "interval-hard"],
+    [
+        "strength-active",
+        "bike-finisher",
+        "treadmill",
+        "interval-hard",
+        "interval-recovery",
+    ],
 )
 def test_mobile_secondary_workout_controls_are_visible_and_touch_safe(
     live: _Live, page: Any, state: str
@@ -318,6 +324,37 @@ def test_mobile_secondary_workout_controls_are_visible_and_touch_safe(
             "() => document.documentElement.scrollHeight - document.documentElement.clientHeight"
         )
         assert overflow <= 4, f"{label}: fit-critical state vertically overflows by {overflow}px"
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["strength-feedback", "strength-rest", "strength-pain"],
+)
+def test_secondary_controls_stay_hidden_during_feedback_rest_and_pain(
+    live: _Live, page: Any, state: str
+) -> None:
+    page.set_viewport_size({"width": 440, "height": 820})
+    page.goto(f"{live.base}/review-sandbox/{state}")
+    page.wait_for_selector("#workout-player")
+
+    bar = page.evaluate(
+        """() => {
+          const bar = document.querySelector('.workout-command-bar');
+          const rect = bar.getBoundingClientRect();
+          return {
+            display: getComputedStyle(bar).display,
+            width: rect.width,
+            height: rect.height,
+          };
+        }"""
+    )
+    assert bar["display"] == "none" or bar["width"] == 0 or bar["height"] == 0
+
+    for control in ("#previous-stage", "#pause-workout", "#skip-stage"):
+        box = _visible_box(page, control)
+        assert box is None or box["display"] == "none" or box["height"] == 0, (
+            f"{state}: {control} must stay out of the feedback/rest/pain surface"
+        )
 
 
 def test_review_capture_sanitizer_and_visibility_are_executable(live: _Live, page: Any) -> None:
@@ -373,3 +410,34 @@ def test_review_capture_sanitizer_and_visibility_are_executable(live: _Live, pag
     )
     assert visibility["hidden"]["visible"] is False
     assert visibility["ariaHidden"]["visible"] is False
+
+    clone = page.evaluate(
+        """() => {
+          const root = document.createElement('div');
+          root.innerHTML = `
+            <div data-draft-id="2f1c9a3e-1111-2222-3333-444455556666"
+                 data-autosave-url="/api/hassio_ingress/tok1234567890abcdef/api/v1/workouts/drafts/2f1c9a3e-1111-2222-3333-444455556666">
+              <a href="/api/hassio_ingress/tok1234567890abcdef/workout">Workout</a>
+              <input name="exercise-2f1c9a3e-1111-2222-3333-444455556666-set-1-load">
+              <span title="hwa_person_id=2f1c9a3e-1111-2222-3333-444455556666">x</span>
+            </div>`;
+          window.GetfitReviewCapture.sanitizeClonedAttributes(root);
+          const anchor = root.querySelector('a');
+          const input = root.querySelector('input');
+          const wrapper = root.firstElementChild;
+          return {
+            draftId: wrapper.hasAttribute('data-draft-id'),
+            autosave: wrapper.hasAttribute('data-autosave-url'),
+            href: anchor.getAttribute('href'),
+            name: input.hasAttribute('name'),
+            title: root.querySelector('span').getAttribute('title'),
+            html: root.innerHTML,
+          };
+        }"""
+    )
+    assert clone["draftId"] is False
+    assert clone["autosave"] is False
+    assert clone["name"] is False
+    assert "tok1234567890abcdef" not in clone["html"]
+    assert "2f1c9a3e-1111-2222-3333-444455556666" not in clone["html"]
+    assert "person_id" not in clone["title"]
