@@ -420,6 +420,8 @@ def test_review_capture_sanitizer_and_visibility_are_executable(live: _Live, pag
               <a href="/api/hassio_ingress/tok1234567890abcdef/workout">Workout</a>
               <input name="exercise-2f1c9a3e-1111-2222-3333-444455556666-set-1-load">
               <span title="hwa_person_id=2f1c9a3e-1111-2222-3333-444455556666">x</span>
+              <p>draft 2f1c9a3e-1111-2222-3333-444455556666
+                at /api/hassio_ingress/tok1234567890abcdef/workout</p>
             </div>`;
           window.GetfitReviewCapture.sanitizeClonedAttributes(root);
           const anchor = root.querySelector('a');

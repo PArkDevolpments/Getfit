@@ -623,7 +623,9 @@
       checked += 1;
       if (rect.height < 44 || rect.width < 44) {
         failures.push({
-          label: (node.textContent || node.getAttribute('aria-label') || node.tagName).trim(),
+          label: sanitizeReviewText(
+            (node.textContent || node.getAttribute('aria-label') || node.tagName).trim(),
+          ),
           width: Math.round(rect.width),
           height: Math.round(rect.height),
         });
@@ -644,7 +646,9 @@
     const allRendered = (...selectors) => selectors.every((selector) => rendered(selector));
     const all = (...selectors) => selectors.every((selector) => has(selector));
     const includes = (...values) => values.every((value) => text.includes(value));
-    const noInternalIdentity = !/(hwa_person_id|pep_person_id|menu_person_id|health_profile_id|person_id)/i.test(text);
+    const identityPattern = /(hwa_person_id|pep_person_id|menu_person_id|health_profile_id|person_id)/i;
+    const noInternalIdentity = !identityPattern.test(text)
+      && !identityPattern.test(documentRef.body?.textContent || '');
 
     if (criterionId === 'TODAY-01') {
       return automatedResult(
@@ -699,8 +703,9 @@
       );
     }
     if (criterionId === 'TODAY-06') {
-      const weeklyNodes = documentRef.querySelectorAll('.week-status-dots, .weekly-cardio');
-      if (weeklyNodes.length < 2) {
+      const dotsNode = documentRef.querySelector('.week-status-dots');
+      const cardioNode = documentRef.querySelector('.weekly-cardio');
+      if (!dotsNode || !cardioNode) {
         return automatedResult(
           'FAIL',
           'Weekly status indicators or weekly cardio evidence are missing from the rendered Today page.',
@@ -927,14 +932,15 @@
       }
       if (criterionId === 'TECH-03') {
         const cue = documentRef.querySelector('.cue-list li');
-        const cueVisible = cue && isRendered(cue, documentRef);
         const techniqueTab = documentRef.querySelector('[data-media-tab="technique"]');
-        const techniqueReachable = techniqueTab && isRendered(techniqueTab, documentRef);
+        const techniqueReachable = cue
+          && (isRendered(cue, documentRef)
+            || (techniqueTab && isRendered(techniqueTab, documentRef)));
         return automatedResult(
-          cueVisible || techniqueReachable ? 'REVIEW_REQUIRED' : 'FAIL',
-          cueVisible || techniqueReachable
-            ? 'Movement technique cues are visible or reachable from a visibly rendered Technique control; coaching quality requires review.'
-            : 'No visible technique cue list and no visibly rendered Technique control were found.',
+          techniqueReachable ? 'REVIEW_REQUIRED' : 'FAIL',
+          techniqueReachable
+            ? 'Movement technique cues exist and are visible or reachable from a visibly rendered Technique control; coaching quality requires review.'
+            : 'No approved technique cue list exists or no visible Technique control exposes it.',
           profile,
         );
       }
