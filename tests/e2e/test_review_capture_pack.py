@@ -227,7 +227,10 @@ def test_review_pack_counts_only_visible_or_rendered_visual_evidence() -> None:
     assert "const allRendered = (...selectors)" in script
     assert "rendered('.weekly-goal')" in script
     assert "allRendered('.week-status-dots', '.weekly-cardio')" in script
-    assert "allRendered('input[name*=\"-reps\"]'" in script
+    assert "rendered('input[name*=\"-reps\"]')" in script
+    assert "rendered('.set-effort-panel summary')" in script
+    assert "function inViewport" in script
+    assert "inViewport(node, documentRef, profile)" in script
     assert "fullyVisible(node, documentRef, profile)" in script
     assert "'#stop-workout'" in script
 

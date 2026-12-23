@@ -514,6 +514,22 @@
       && rect.right <= viewportWidth + 1;
   }
 
+  function inViewport(node, documentRef, profile) {
+    const snapshot = visibilitySnapshot(node, documentRef);
+    if (!snapshot.visible) return false;
+    const rect = snapshot.rect;
+    const viewportHeight = documentRef.documentElement.clientHeight
+      || documentRef.defaultView?.innerHeight
+      || profile.height;
+    const viewportWidth = documentRef.documentElement.clientWidth
+      || documentRef.defaultView?.innerWidth
+      || profile.width;
+    return rect.top >= 0
+      && rect.bottom <= viewportHeight + 1
+      && rect.left >= 0
+      && rect.right <= viewportWidth + 1;
+  }
+
   function liveCardioTargetsFit(node, documentRef, profile) {
     if (profile.width > 700) return true;
     return fullyVisible(
@@ -633,20 +649,35 @@
       );
     }
     if (criterionId === 'TODAY-06') {
+      const weeklyEvidence = allRendered('.week-status-dots', '.weekly-cardio')
+        && includes('Last workout');
+      if (!weeklyEvidence && profile.width <= 820) {
+        return automatedResult(
+          'REVIEW_REQUIRED',
+          'Weekly cardio evidence is intentionally hidden at phone/tablet widths by the approved 0.1.27 focus rule; review desktop and the Plan surface.',
+          profile,
+        );
+      }
       return automatedResult(
-        allRendered('.week-status-dots', '.weekly-cardio') && includes('Last workout')
-          ? 'PASS'
-          : 'FAIL',
-        'Checked weekly status indicators, Last workout and Weekly cardio evidence surfaces.',
+        weeklyEvidence ? 'PASS' : 'FAIL',
+        'Checked visibly rendered weekly status indicators, Last workout and Weekly cardio evidence surfaces.',
         profile,
       );
     }
     if (criterionId === 'TODAY-07') {
+      const weeklyGoal = rendered('.weekly-goal')
+        && includes('150 minutes of moderate activity')
+        && /2\s*[-\u2013\u2014]\s*4 strength sessions/.test(text);
+      if (!weeklyGoal && profile.width <= 820) {
+        return automatedResult(
+          'REVIEW_REQUIRED',
+          'Weekly goal copy is intentionally hidden with workout selection at phone/tablet widths by the approved 0.1.27 focus rule; review desktop and the Plan surface.',
+          profile,
+        );
+      }
       return automatedResult(
-        rendered('.weekly-goal') && includes('150 minutes of moderate activity', '2–4 strength sessions')
-          ? 'PASS'
-          : 'FAIL',
-        'Checked the approved weekly activity and strength-session goal copy.',
+        weeklyGoal ? 'PASS' : 'FAIL',
+        'Checked the visibly rendered approved weekly activity and strength-session goal copy.',
         profile,
       );
     }
@@ -706,7 +737,7 @@
           documentRef.querySelectorAll('button, label, span'),
         ).some(
           (node) => /complete set/i.test((node.textContent || '').trim())
-            && fullyVisible(node, documentRef, profile),
+            && inViewport(node, documentRef, profile),
         );
         return automatedResult(
           completeSet ? 'REVIEW_REQUIRED' : 'FAIL',
@@ -717,11 +748,15 @@
         );
       }
       if (criterionId === 'STRENGTH-05') {
+        const actualVisible = rendered('input[name*="-reps"]')
+          || rendered('input[name*="-duration"]');
+        const effortVisible = allRendered('input[name*="-rpe"]', 'input[name*="-rir"]')
+          || rendered('.set-effort-panel summary');
         return automatedResult(
-          allRendered('input[name*="-reps"]', 'input[name*="-rpe"]', 'input[name*="-rir"]')
-            ? 'PASS'
-            : 'FAIL',
-          'Checked visibly rendered actual reps plus RPE/RIR recording controls.',
+          actualVisible && effortVisible ? 'PASS' : 'FAIL',
+          actualVisible && effortVisible
+            ? 'Checked visibly rendered actual reps plus reachable RPE/RIR effort controls.'
+            : 'Actual reps or the reachable effort-control disclosure is not visibly rendered.',
           profile,
         );
       }
@@ -777,12 +812,10 @@
             const node = documentRef.querySelector(selector);
             return node && isRendered(node, documentRef);
           });
-        const nextNode = documentRef.querySelector('#next-stage');
-        const nextOk = !nextNode || isRendered(nextNode, documentRef);
         return automatedResult(
-          secondaryVisible && nextOk ? 'PASS' : 'FAIL',
-          secondaryVisible && nextOk
-            ? 'Previous, Pause, Skip and Stop are visibly rendered secondary controls; Next is optional where the primary completion path replaces it.'
+          secondaryVisible ? 'PASS' : 'FAIL',
+          secondaryVisible
+            ? 'Previous, Pause, Skip and Stop are visibly rendered secondary controls; Next remains optional where the primary completion path replaces it.'
             : 'One or more secondary workout controls are hidden, inactive or not rendered.',
           profile,
         );

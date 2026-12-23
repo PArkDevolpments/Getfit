@@ -554,7 +554,7 @@ button[aria-disabled="true"] {
     position: static !important;
     bottom: auto !important;
     gap: 6px !important;
-    margin-top: 8px !important;
+    margin-top: 6px !important;
     padding: 0 !important;
     border: 0 !important;
     background: transparent !important;
@@ -581,6 +581,21 @@ button[aria-disabled="true"] {
   .workout-player.is-strength-stage .workout-command-bar #next-stage,
   .workout-player.is-cardio-stage .workout-command-bar #next-stage {
     display: none !important;
+  }
+
+  /* Interval banners and the secondary row share the same short phone height. */
+  .workout-player.is-cardio-stage .interval-state-banner {
+    min-height: 22px !important;
+    margin: 0 !important;
+    padding: 1px 6px !important;
+  }
+}
+
+/* Tall phones fill the viewport by design; reserve room for the new secondary row. */
+@media (max-width: 700px) and (min-height: 900px) {
+  .workout-player.is-strength-stage:not(.is-set-feedback):not(.is-resting):not(.is-pain-stop) .strength-item,
+  .workout-player.is-cardio-stage .cardio-item:not([hidden]) {
+    min-height: calc(100dvh - var(--mobile-nav-total-height) - 178px) !important;
   }
 }
 

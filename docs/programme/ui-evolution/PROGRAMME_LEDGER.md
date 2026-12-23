@@ -79,6 +79,10 @@ Branch: `fix/0140-review-evidence-mobile-controls` (baseline `c4d4443`).
   `test_mobile_secondary_workout_controls_are_visible_and_touch_safe` across four sandbox states.
 - Independent PR #102 completion QA: exactly one event and one immutable revision after a
   full workout, no active draft, one idempotency receipt.
+- Local deterministic review pack: 72 captures, zero automated FAIL statuses; STRENGTH-09 and
+  REGRESSION-05 pass on every phone/tablet/desktop sample; review content has no ingress,
+  UUID or person-id leakage. TODAY-06/07 remain REVIEW_REQUIRED at <=820px because the
+  approved 0.1.27 focus rule hides weekly evidence there (#77 owns the responsive contract).
 - Durable audit: `0.1.40-audit-and-completion-log.md`.
 - Release gate F: BLOCKED pending independent review, PR CI and release-target verification.
 

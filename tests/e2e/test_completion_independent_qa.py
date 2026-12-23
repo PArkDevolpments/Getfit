@@ -268,6 +268,13 @@ def test_full_workout_completion_records_exactly_one_immutable_revision(
     assert gone.value.code == 404
 
 
+_PHONE_VIEWPORTS = (
+    {"width": 390, "height": 844},
+    {"width": 440, "height": 820},
+    {"width": 430, "height": 932},
+)
+
+
 @pytest.mark.parametrize(
     "state",
     ["strength-active", "bike-finisher", "treadmill", "interval-hard"],
@@ -275,30 +282,42 @@ def test_full_workout_completion_records_exactly_one_immutable_revision(
 def test_mobile_secondary_workout_controls_are_visible_and_touch_safe(
     live: _Live, page: Any, state: str
 ) -> None:
-    page.goto(f"{live.base}/review-sandbox/{state}")
-    page.wait_for_selector("#workout-player")
+    for viewport in _PHONE_VIEWPORTS:
+        page.set_viewport_size(viewport)
+        page.goto(f"{live.base}/review-sandbox/{state}")
+        page.wait_for_selector("#workout-player")
+        label = f"{state}@{viewport['width']}x{viewport['height']}"
 
-    for control in ("#previous-stage", "#pause-workout", "#skip-stage", "#stop-workout"):
-        box = _visible_box(page, control)
-        assert box is not None, f"{state}: {control} missing"
-        assert box["display"] != "none", f"{state}: {control} display none"
-        assert box["visibility"] != "hidden", f"{state}: {control} visibility hidden"
-        assert box["opacity"] > 0, f"{state}: {control} transparent"
-        assert box["width"] >= 44 and box["height"] >= 44, (
-            f"{state}: {control} below 44px touch floor: {box}"
-        )
-        assert box["top"] >= 0 and box["left"] >= 0, f"{state}: {control} clipped at start"
-        assert box["bottom"] <= box["viewport_height"] + 1, (
-            f"{state}: {control} clipped below viewport"
-        )
-        assert box["right"] <= box["viewport_width"] + 1, (
-            f"{state}: {control} clipped horizontally"
-        )
+        for control in ("#previous-stage", "#pause-workout", "#skip-stage", "#stop-workout"):
+            box = _visible_box(page, control)
+            assert box is not None, f"{label}: {control} missing"
+            assert box["display"] != "none", f"{label}: {control} display none"
+            assert box["visibility"] != "hidden", f"{label}: {control} visibility hidden"
+            assert box["opacity"] > 0, f"{label}: {control} transparent"
+            assert box["width"] >= 44 and box["height"] >= 44, (
+                f"{label}: {control} below 44px touch floor: {box}"
+            )
+            assert box["top"] >= 0 and box["left"] >= 0, f"{label}: {control} clipped at start"
+            assert box["bottom"] <= box["viewport_height"] + 1, (
+                f"{label}: {control} clipped below viewport"
+            )
+            assert box["right"] <= box["viewport_width"] + 1, (
+                f"{label}: {control} clipped horizontally"
+            )
 
-    overflow = page.evaluate(
-        "() => document.documentElement.scrollHeight - document.documentElement.clientHeight"
-    )
-    assert overflow <= 4, f"{state}: fit-critical state vertically overflows by {overflow}px"
+        if state == "strength-active":
+            complete = _visible_box(
+                page, ".workout-stage:not([hidden]) .is-current-set .complete-set-button"
+            )
+            assert complete is not None
+            assert complete["display"] != "none"
+            assert complete["bottom"] <= complete["viewport_height"] + 1
+            assert complete["height"] > 48, "Complete Set must remain the dominant CTA"
+
+        overflow = page.evaluate(
+            "() => document.documentElement.scrollHeight - document.documentElement.clientHeight"
+        )
+        assert overflow <= 4, f"{label}: fit-critical state vertically overflows by {overflow}px"
 
 
 def test_review_capture_sanitizer_and_visibility_are_executable(live: _Live, page: Any) -> None:
