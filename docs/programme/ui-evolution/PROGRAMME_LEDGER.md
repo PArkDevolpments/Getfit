@@ -20,9 +20,9 @@ GitHub issue numbers below are the governed backlog created for this programme.
 
 | Workstream | Status | GitHub issue | Dependencies | Primary owner lane | Release gate |
 |---|---|---:|---|---|---|
-| GF-0140-01 Review-pack visibility correctness | PLANNED | #74 | none | Visual QA + Frontend | pending |
-| GF-0140-02 Review-pack privacy sanitisation | PLANNED | #75 | none | Security/Privacy + Frontend | pending |
-| GF-0140-03 Mobile workout secondary controls | PLANNED | #76 | none | Frontend + Product/UX | pending |
+| GF-0140-01 Review-pack visibility correctness | REVIEW | #74 | none | Visual QA + Frontend | pending independent review + CI |
+| GF-0140-02 Review-pack privacy sanitisation | REVIEW | #75 | none | Security/Privacy + Frontend | pending independent review + CI |
+| GF-0140-03 Mobile workout secondary controls | REVIEW | #76 | none | Frontend + Product/UX | pending independent review + CI |
 | GF-0140-04 Today responsive contract alignment | PLANNED | #77 | none | Product/UX + Frontend | pending |
 | GF-0140-05 Accessibility contrast closure | PLANNED | #78 | none | Accessibility + Frontend | pending |
 | GF-0140-06 Tablet review-capture reliability | PLANNED | #79 | GF-0140-01 related | Visual QA + Frontend | pending |
@@ -64,6 +64,23 @@ GitHub issue numbers below are the governed backlog created for this programme.
 ## Future 0.3.x
 
 Governed coaching/progression/adaptation remains future scope and has no implementation authority from this ledger yet.
+
+## 2026-12-23 workstream note
+
+Branch: `fix/0140-review-evidence-mobile-controls` (baseline `c4d4443`).
+
+- GF-0140-01: visibility snapshot, rendered-only review content, separated accessibility
+  metadata, criteria that cannot pass on hidden DOM. Evidence in
+  `tests/e2e/test_review_capture_pack.py` and `tests/e2e/test_completion_independent_qa.py`.
+- GF-0140-02: Ingress/opaque-path/UUID sanitisation; raw form names removed from shareable
+  labels. Evidence in static contract tests and executable browser sanitizer test.
+- GF-0140-03: 44px Previous/Pause/Skip on phone strength and cardio; Stop labelled and
+  distinct; no fit-critical vertical overflow. Evidence in
+  `test_mobile_secondary_workout_controls_are_visible_and_touch_safe` across four sandbox states.
+- Independent PR #102 completion QA: exactly one event and one immutable revision after a
+  full workout, no active draft, one idempotency receipt.
+- Durable audit: `0.1.40-audit-and-completion-log.md`.
+- Release gate F: BLOCKED pending independent review, PR CI and release-target verification.
 
 ## Ledger update rule
 

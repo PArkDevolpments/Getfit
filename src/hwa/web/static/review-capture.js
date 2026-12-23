@@ -45,6 +45,25 @@
   const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
   const nextFrame = () => new Promise((resolve) => window.requestAnimationFrame(resolve));
 
+  const INGRESS_SEGMENT = /\/api\/hassio_ingress\/[^/?#]+/gi;
+  const OPAQUE_SEGMENT = /\/(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}(?=\/|$)/g;
+  const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+  function sanitizeReviewPath(value) {
+    if (!value) return '';
+    let path = String(value).split('?')[0].split('#')[0];
+    path = path.replace(INGRESS_SEGMENT, '');
+    path = path.replace(OPAQUE_SEGMENT, '/[redacted]');
+    return path.startsWith('/') ? path : `/${path}`;
+  }
+
+  function sanitizeReviewText(value) {
+    return String(value ?? '')
+      .replace(INGRESS_SEGMENT, '[ingress-route]')
+      .replace(UUID_PATTERN, '[uuid]')
+      .replace(/\b(hwa|pep|menu|health)_person_id\b/gi, '[person-id]');
+  }
+
   function getAcceptanceResults() {
     const fallback = {
       format: 'getfit-acceptance-results-v1',
@@ -288,6 +307,15 @@
     if (criterionId === 'STRENGTH-07' || criterionId === 'STRENGTH-08') {
       return ['strength-rest'];
     }
+    if (criterionId === 'STRENGTH-09') {
+      return [
+        'strength-active',
+        'bike-finisher',
+        'treadmill',
+        'interval-hard',
+        'interval-recovery',
+      ];
+    }
     if (criterionId.startsWith('STRENGTH-')) return ['strength-active'];
 
     if (criterionId === 'TECH-04') {
@@ -344,31 +372,95 @@
     return (documentRef?.body?.textContent || '').replace(/\s+/g, ' ').trim();
   }
 
+  function visibilitySnapshot(node, documentRef) {
+    const hidden = {visible: false, reason: 'missing', rect: null};
+    if (!node || node.nodeType !== 1) return hidden;
+    const forbiddenAncestor = node.closest('.sr-only, [hidden], [inert], [aria-hidden="true"]');
+    if (forbiddenAncestor) {
+      return {visible: false, reason: 'hidden-ancestor', rect: null};
+    }
+    const style = documentRef.defaultView?.getComputedStyle(node);
+    if (!style) return {visible: false, reason: 'no-style', rect: null};
+    if (style.display === 'none') return {visible: false, reason: 'display-none', rect: null};
+    if (style.visibility === 'hidden' || style.visibility === 'collapse') {
+      return {visible: false, reason: 'visibility-hidden', rect: null};
+    }
+    if (Number.parseFloat(style.opacity || '1') <= 0) {
+      return {visible: false, reason: 'transparent', rect: null};
+    }
+    if (style.contentVisibility === 'hidden') {
+      return {visible: false, reason: 'content-visibility-hidden', rect: null};
+    }
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return {visible: false, reason: 'zero-size', rect};
+    }
+    return {visible: true, reason: null, rect};
+  }
+
+  function isRendered(node, documentRef) {
+    return visibilitySnapshot(node, documentRef).visible;
+  }
+
+  function visiblePageText(documentRef) {
+    if (!documentRef?.body) return '';
+    const walker = documentRef.createTreeWalker(
+      documentRef.body,
+      window.NodeFilter.SHOW_TEXT,
+    );
+    const chunks = [];
+    let node = walker.nextNode();
+    while (node) {
+      const value = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      const parent = node.parentElement;
+      if (value && parent && isRendered(parent, documentRef)) {
+        chunks.push(value);
+      }
+      node = walker.nextNode();
+    }
+    return chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function collectAccessibilityMetadata(documentRef) {
+    const screenReaderOnly = Array.from(documentRef?.querySelectorAll('.sr-only') || [])
+      .map((node) => sanitizeReviewText((node.textContent || '').replace(/\s+/g, ' ').trim()))
+      .filter(Boolean);
+    const labelled = Array.from(
+      documentRef?.querySelectorAll('[aria-label], [role], [aria-describedby]') || [],
+    ).slice(0, 200).map((node) => ({
+      kind: node.tagName.toLowerCase(),
+      role: node.getAttribute('role') || null,
+      aria_label: sanitizeReviewText(node.getAttribute('aria-label') || '') || null,
+      described_by: sanitizeReviewText(node.getAttribute('aria-describedby') || '') || null,
+      rendered: isRendered(node, documentRef),
+    })).filter((item) => item.aria_label || item.described_by || item.role);
+    return {screen_reader_only: screenReaderOnly, labelled};
+  }
+
   function collectReviewContent(target, documentRef, profile, identity, pageState) {
-    const visibleText = (documentRef?.body?.innerText || '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    const visibleText = visiblePageText(documentRef);
 
     const headings = Array.from(documentRef?.querySelectorAll('h1, h2, h3') || [])
-      .map((node) => (node.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter((node) => isRendered(node, documentRef))
+      .map((node) => sanitizeReviewText((node.textContent || '').replace(/\s+/g, ' ').trim()))
       .filter(Boolean);
 
     const controls = Array.from(
       documentRef?.querySelectorAll('button, a, input, select, textarea, summary') || [],
-    ).map((node) => {
+    ).filter((node) => isRendered(node, documentRef)).map((node) => {
       const label = (
         node.getAttribute('aria-label')
         || node.textContent
         || node.getAttribute('placeholder')
-        || node.getAttribute('name')
         || node.tagName
       ).replace(/\s+/g, ' ').trim();
       const value = 'value' in node ? String(node.value || '').trim() : '';
       return {
         kind: node.tagName.toLowerCase(),
-        label,
-        value: value || null,
+        label: sanitizeReviewText(label),
+        value: value ? sanitizeReviewText(value) : null,
         disabled: Boolean(node.disabled),
+        aria_disabled: node.getAttribute('aria-disabled') === 'true',
       };
     }).filter((item) => item.label);
 
@@ -379,13 +471,14 @@
       profile_label: profile.label,
       viewport: {width: profile.width, height: profile.height},
       page_state: pageState,
-      source_path: identity.path,
+      source_path: sanitizeReviewPath(identity.path),
       source_review_state: identity.review_state,
       source_media_tab: identity.media_tab,
       title: documentRef?.title || null,
       headings,
       controls,
-      visible_text: visibleText,
+      accessibility: collectAccessibilityMetadata(documentRef),
+      visible_text: sanitizeReviewText(visibleText),
     };
   }
 
@@ -399,13 +492,15 @@
   }
 
   function fullyVisible(node, documentRef, profile) {
-    if (!node) return false;
-    const style = documentRef.defaultView?.getComputedStyle(node);
-    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
-    const rect = node.getBoundingClientRect();
+    const snapshot = visibilitySnapshot(node, documentRef);
+    if (!snapshot.visible) return false;
+    const rect = snapshot.rect;
     const viewportHeight = documentRef.documentElement.clientHeight
       || documentRef.defaultView?.innerHeight
       || profile.height;
+    const viewportWidth = documentRef.documentElement.clientWidth
+      || documentRef.defaultView?.innerWidth
+      || profile.width;
     const nav = profile.width <= 820
       ? documentRef.querySelector('.primary-nav')
       : null;
@@ -415,8 +510,8 @@
       : 0;
     return rect.top >= 0
       && rect.bottom <= viewportHeight - mobileReserve
-      && rect.width > 0
-      && rect.height > 0;
+      && rect.left >= 0
+      && rect.right <= viewportWidth + 1;
   }
 
   function liveCardioTargetsFit(node, documentRef, profile) {
@@ -479,6 +574,8 @@
 
     const text = pageText(documentRef);
     const has = (selector) => Boolean(documentRef.querySelector(selector));
+    const rendered = (selector) => isRendered(documentRef.querySelector(selector), documentRef);
+    const allRendered = (...selectors) => selectors.every((selector) => rendered(selector));
     const all = (...selectors) => selectors.every((selector) => has(selector));
     const includes = (...values) => values.every((value) => text.includes(value));
     const noInternalIdentity = !/(hwa_person_id|pep_person_id|menu_person_id|health_profile_id|person_id)/i.test(text);
@@ -516,11 +613,12 @@
     }
     if (criterionId === 'TODAY-04') {
       const action = documentRef.querySelector('[data-primary-action="start"], [data-primary-action="resume"]');
+      const actionVisible = action && isRendered(action, documentRef);
       return automatedResult(
-        action ? 'PASS' : 'FAIL',
-        action
-          ? `Primary action is rendered as ${action.dataset.primaryAction}; mutation/resume persistence remains covered by automated integration tests.`
-          : 'No Start or Resume primary action was rendered.',
+        actionVisible ? 'PASS' : 'FAIL',
+        actionVisible
+          ? `Primary action is visibly rendered as ${action.dataset.primaryAction}; mutation/resume persistence remains covered by automated integration tests.`
+          : 'No visible Start or Resume primary action was rendered.',
         profile,
       );
     }
@@ -536,7 +634,7 @@
     }
     if (criterionId === 'TODAY-06') {
       return automatedResult(
-        all('.week-status-dots', '.weekly-cardio') && includes('Last workout')
+        allRendered('.week-status-dots', '.weekly-cardio') && includes('Last workout')
           ? 'PASS'
           : 'FAIL',
         'Checked weekly status indicators, Last workout and Weekly cardio evidence surfaces.',
@@ -545,7 +643,7 @@
     }
     if (criterionId === 'TODAY-07') {
       return automatedResult(
-        has('.weekly-goal') && includes('150 minutes of moderate activity', '2–4 strength sessions')
+        rendered('.weekly-goal') && includes('150 minutes of moderate activity', '2–4 strength sessions')
           ? 'PASS'
           : 'FAIL',
         'Checked the approved weekly activity and strength-session goal copy.',
@@ -604,8 +702,11 @@
         );
       }
       if (criterionId === 'STRENGTH-04') {
-        const completeSet = Array.from(documentRef.querySelectorAll('button, label, span')).some(
-          (node) => /complete set/i.test((node.textContent || '').trim()),
+        const completeSet = Array.from(
+          documentRef.querySelectorAll('button, label, span'),
+        ).some(
+          (node) => /complete set/i.test((node.textContent || '').trim())
+            && fullyVisible(node, documentRef, profile),
         );
         return automatedResult(
           completeSet ? 'REVIEW_REQUIRED' : 'FAIL',
@@ -617,10 +718,10 @@
       }
       if (criterionId === 'STRENGTH-05') {
         return automatedResult(
-          all('input[name*="-reps"]', 'input[name*="-rpe"]', 'input[name*="-rir"]')
+          allRendered('input[name*="-reps"]', 'input[name*="-rpe"]', 'input[name*="-rir"]')
             ? 'PASS'
             : 'FAIL',
-          'Checked actual reps plus RPE/RIR recording controls.',
+          'Checked visibly rendered actual reps plus RPE/RIR recording controls.',
           profile,
         );
       }
@@ -663,19 +764,26 @@
       }
       if (criterionId === 'STRENGTH-08') {
         return automatedResult(
-          has('.main-rest-next') && includes('Next:')
+          rendered('.main-rest-next') && includes('Next:')
             ? 'PASS'
             : 'FAIL',
-          'Checked the dedicated rest-state next-set preview.',
+          'Checked the visibly rendered dedicated rest-state next-set preview.',
           profile,
         );
       }
       if (criterionId === 'STRENGTH-09') {
+        const secondaryVisible = ['#previous-stage', '#pause-workout', '#skip-stage', '#stop-workout']
+          .every((selector) => {
+            const node = documentRef.querySelector(selector);
+            return node && isRendered(node, documentRef);
+          });
+        const nextNode = documentRef.querySelector('#next-stage');
+        const nextOk = !nextNode || isRendered(nextNode, documentRef);
         return automatedResult(
-          all('#previous-stage', '#pause-workout', '#skip-stage', '#next-stage', '#stop-workout')
-            ? 'PASS'
-            : 'FAIL',
-          'Checked Previous, Pause, Skip, Next and Stop controls.',
+          secondaryVisible && nextOk ? 'PASS' : 'FAIL',
+          secondaryVisible && nextOk
+            ? 'Previous, Pause, Skip and Stop are visibly rendered secondary controls; Next is optional where the primary completion path replaces it.'
+            : 'One or more secondary workout controls are hidden, inactive or not rendered.',
           profile,
         );
       }
@@ -1748,7 +1856,7 @@
               width: viewportShot.width,
               height: viewportShot.height,
               page_state: pageState,
-              source_path: identity.path,
+              source_path: sanitizeReviewPath(identity.path),
               source_review_state: identity.review_state,
               source_media_tab: identity.media_tab,
               file: viewportFile,
@@ -1766,7 +1874,7 @@
               width: fullShot.width,
               height: fullShot.height,
               page_state: pageState,
-              source_path: identity.path,
+              source_path: sanitizeReviewPath(identity.path),
               source_review_state: identity.review_state,
               source_media_tab: identity.media_tab,
               file: fullFile,
@@ -1784,7 +1892,7 @@
               width: shot.width,
               height: shot.height,
               page_state: pageState,
-              source_path: identity.path,
+              source_path: sanitizeReviewPath(identity.path),
               source_review_state: identity.review_state,
               source_media_tab: identity.media_tab,
               file: fileName,
@@ -1983,4 +2091,10 @@
   if (params.get('device') === '1' && params.get('autorun') === '1') {
     window.setTimeout(() => void runDeviceAudit(), 350);
   }
+
+  window.GetfitReviewCapture = Object.freeze({
+    sanitizeReviewPath,
+    sanitizeReviewText,
+    visibilitySnapshot,
+  });
 })();
