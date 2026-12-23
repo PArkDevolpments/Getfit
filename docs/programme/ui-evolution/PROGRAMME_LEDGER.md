@@ -84,8 +84,9 @@ Branch: `fix/0140-review-evidence-mobile-controls` (baseline `c4d4443`).
   ingress, UUID or person-id leakage. TODAY-06/07 remain REVIEW_REQUIRED at <=820px because
   the approved 0.1.27 focus rule hides weekly evidence there (#77 owns the contract).
 - Independent Claude Sonnet review of `7ae9581` found two blocking defects (state-leaking
-  phone controls; screenshot attribute/text leakage). Both are fixed; re-review of the new
-  exact revision remains required before merge.
+  phone controls; screenshot attribute/text leakage). Both were fixed. Claude then returned
+  APPROVE on `749c6bc` and final APPROVE on `73fda62`. Merge still requires green CI and must
+  not be treated as a production release.
 - Durable audit: `0.1.40-audit-and-completion-log.md`.
 - Release gate F: BLOCKED pending independent review, PR CI and release-target verification.
 
