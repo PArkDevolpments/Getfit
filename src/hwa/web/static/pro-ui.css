@@ -438,6 +438,8 @@ strong,
 
   .primary-nav {
     position: fixed !important;
+    /* Earlier layers set a sticky top; combined with bottom it stretches the bar. */
+    top: auto !important;
     z-index: 90 !important;
     left: 0 !important;
     right: 0 !important;

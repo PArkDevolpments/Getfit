@@ -20,12 +20,12 @@ GitHub issue numbers below are the governed backlog created for this programme.
 
 | Workstream | Status | GitHub issue | Dependencies | Primary owner lane | Release gate |
 |---|---|---:|---|---|---|
-| GF-0140-01 Review-pack visibility correctness | PLANNED | #74 | none | Visual QA + Frontend | pending |
-| GF-0140-02 Review-pack privacy sanitisation | PLANNED | #75 | none | Security/Privacy + Frontend | pending |
-| GF-0140-03 Mobile workout secondary controls | PLANNED | #76 | none | Frontend + Product/UX | pending |
-| GF-0140-04 Today responsive contract alignment | PLANNED | #77 | none | Product/UX + Frontend | pending |
-| GF-0140-05 Accessibility contrast closure | PLANNED | #78 | none | Accessibility + Frontend | pending |
-| GF-0140-06 Tablet review-capture reliability | PLANNED | #79 | GF-0140-01 related | Visual QA + Frontend | pending |
+| GF-0140-01 Review-pack visibility correctness | REVIEW | #74 | none | Visual QA + Frontend | PR #104: security approved; QA re-review + CI pending |
+| GF-0140-02 Review-pack privacy sanitisation | REVIEW | #75 | none | Security/Privacy + Frontend | PR #104: security approved; QA re-review + CI pending |
+| GF-0140-03 Mobile workout secondary controls | REVIEW | #76 | none | Frontend + Product/UX | PR #104: security approved; QA re-review + CI pending |
+| GF-0140-04 Today responsive contract alignment | REVIEW | #77 | none | Product/UX + Frontend | PR #105: independent review + CI pending |
+| GF-0140-05 Accessibility contrast closure | REVIEW | #78 | none | Accessibility + Frontend | PR #105: independent review + CI pending |
+| GF-0140-06 Tablet review-capture reliability | REVIEW | #79 | GF-0140-01 related | Visual QA + Frontend | PR #105: independent review + CI pending |
 
 ## 0.2.0 — Core premium journey
 
@@ -64,6 +64,31 @@ GitHub issue numbers below are the governed backlog created for this programme.
 ## Future 0.3.x
 
 Governed coaching/progression/adaptation remains future scope and has no implementation authority from this ledger yet.
+
+## 2026-12-23 workstream note
+
+Branch: `fix/0140-review-evidence-mobile-controls` (baseline `c4d4443`).
+
+- GF-0140-01: visibility snapshot, rendered-only review content, separated accessibility
+  metadata, criteria that cannot pass on hidden DOM. Evidence in
+  `tests/e2e/test_review_capture_pack.py` and `tests/e2e/test_completion_independent_qa.py`.
+- GF-0140-02: Ingress/opaque-path/UUID sanitisation; raw form names removed from shareable
+  labels. Evidence in static contract tests and executable browser sanitizer test.
+- GF-0140-03: 44px Previous/Pause/Skip on phone strength and cardio; Stop labelled and
+  distinct; no fit-critical vertical overflow. Evidence in
+  `test_mobile_secondary_workout_controls_are_visible_and_touch_safe` across four sandbox states.
+- Independent PR #102 completion QA: exactly one event and one immutable revision after a
+  full workout, no active draft, one idempotency receipt.
+- Local deterministic review pack: 72 captures, zero automated FAIL statuses; STRENGTH-09 and
+  REGRESSION-05 pass on every phone/tablet/desktop sample; no SVG/JSON/HTML/text file has
+  ingress, UUID or person-id leakage. TODAY-06/07 remain REVIEW_REQUIRED at <=820px because
+  the approved 0.1.27 focus rule hides weekly evidence there (#77 owns the contract).
+- Independent Claude Sonnet review of `7ae9581` found two blocking defects (state-leaking
+  phone controls; screenshot attribute/text leakage). Both were fixed. Claude then returned
+  APPROVE on `749c6bc` and final APPROVE on `73fda62`. Merge still requires green CI and must
+  not be treated as a production release.
+- Durable audit: `0.1.40-audit-and-completion-log.md`.
+- Release gate F: BLOCKED pending independent review, PR CI and release-target verification.
 
 ## Ledger update rule
 

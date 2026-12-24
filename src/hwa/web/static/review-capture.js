@@ -45,6 +45,83 @@
   const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
   const nextFrame = () => new Promise((resolve) => window.requestAnimationFrame(resolve));
 
+  const INGRESS_SEGMENT = /(?:\/|%2F)?api(?:\/|%2F)hassio_ingress(?:\/|%2F)[^/?#%\s"')]+/gi;
+  const OPAQUE_SEGMENT = /\/(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}(?=\/|$)/g;
+  const UUID_PATTERN = /(?<![0-9a-f])(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})(?![0-9a-f])/gi;
+  const SECRET_PARAMETER = /([?&](?:access_)?(?:token|signature|sig|auth)=)[^&#\s"']+/gi;
+  const IDENTITY_FIELD = /\b(?:[a-z]+_)*(?:person_?id|health_profile_id)\b(?:["']?\s*[:=]\s*["']?[A-Za-z0-9_-]+)?/gi;
+  const PERSON_KEY = /\bhwa-[a-z0-9]+\b/gi;
+
+  function sanitizeReviewPath(value) {
+    if (!value) return '';
+    let path = String(value).split('?')[0].split('#')[0];
+    path = path.replace(INGRESS_SEGMENT, '');
+    path = path.replace(OPAQUE_SEGMENT, '/[redacted]');
+    return path.startsWith('/') ? path : `/${path}`;
+  }
+
+  function sanitizeReviewText(value) {
+    return String(value ?? '')
+      .replace(INGRESS_SEGMENT, '[ingress-route]')
+      .replace(SECRET_PARAMETER, '$1[redacted]')
+      .replace(UUID_PATTERN, '[uuid]')
+      .replace(IDENTITY_FIELD, '[person-id]')
+      .replace(PERSON_KEY, '[person-id]');
+  }
+
+  // Sanitise values rather than serialised JSON so redaction cannot break its syntax.
+  function serializeReviewJson(value) {
+    return JSON.stringify(
+      value,
+      (_key, item) => (typeof item === 'string' ? sanitizeReviewText(item) : item),
+      2,
+    );
+  }
+
+  const PRIVATE_ATTRIBUTES = new Set([
+    'name',
+    'data-autosave-url',
+    'data-complete-url',
+    'data-draft-id',
+    'data-programme-day-id',
+    'data-item-id',
+    'data-effort-manual-name',
+  ]);
+
+  function removeUnrenderedMarkup(root) {
+    root.querySelectorAll('template').forEach((node) => node.remove());
+    const walker = root.ownerDocument.createTreeWalker(root, window.NodeFilter.SHOW_COMMENT);
+    const comments = [];
+    while (walker.nextNode()) comments.push(walker.currentNode);
+    comments.forEach((node) => node.remove());
+  }
+
+  function sanitizeClonedAttributes(root) {
+    removeUnrenderedMarkup(root);
+    const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
+    for (const node of nodes) {
+      for (const attribute of Array.from(node.attributes || [])) {
+        const name = attribute.name.toLowerCase();
+        if (PRIVATE_ATTRIBUTES.has(name)) {
+          node.removeAttribute(attribute.name);
+          continue;
+        }
+        const cleaned = sanitizeReviewText(attribute.value);
+        if (cleaned !== attribute.value) {
+          node.setAttribute(attribute.name, cleaned);
+        }
+      }
+    }
+    const ownerDocument = root.ownerDocument;
+    const walker = ownerDocument.createTreeWalker(root, window.NodeFilter.SHOW_TEXT);
+    let textNode = walker.nextNode();
+    while (textNode) {
+      const cleaned = sanitizeReviewText(textNode.nodeValue || '');
+      if (cleaned !== textNode.nodeValue) textNode.nodeValue = cleaned;
+      textNode = walker.nextNode();
+    }
+  }
+
   function getAcceptanceResults() {
     const fallback = {
       format: 'getfit-acceptance-results-v1',
@@ -288,6 +365,15 @@
     if (criterionId === 'STRENGTH-07' || criterionId === 'STRENGTH-08') {
       return ['strength-rest'];
     }
+    if (criterionId === 'STRENGTH-09') {
+      return [
+        'strength-active',
+        'bike-finisher',
+        'treadmill',
+        'interval-hard',
+        'interval-recovery',
+      ];
+    }
     if (criterionId.startsWith('STRENGTH-')) return ['strength-active'];
 
     if (criterionId === 'TECH-04') {
@@ -341,34 +427,172 @@
   }
 
   function pageText(documentRef) {
-    return (documentRef?.body?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!documentRef?.body) return '';
+    if (!documentRef.__getfitVisibleText) {
+      documentRef.__getfitVisibleText = visiblePageText(documentRef)
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    return documentRef.__getfitVisibleText;
+  }
+
+  function visibilitySnapshot(node, documentRef) {
+    const hidden = {visible: false, reason: 'missing', rect: null};
+    if (!node || node.nodeType !== 1) return hidden;
+    const forbiddenAncestor = node.closest('.sr-only, [hidden], [inert], [aria-hidden="true"]');
+    if (forbiddenAncestor) {
+      return {visible: false, reason: 'hidden-ancestor', rect: null};
+    }
+    let current = node;
+    while (current && current.nodeType === 1) {
+      const style = documentRef.defaultView?.getComputedStyle(current);
+      if (!style) return {visible: false, reason: 'no-style', rect: null};
+      if (style.display === 'none') return {visible: false, reason: 'display-none', rect: null};
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return {visible: false, reason: 'visibility-hidden', rect: null};
+      }
+      if (Number.parseFloat(style.opacity || '1') <= 0) {
+        return {visible: false, reason: 'transparent', rect: null};
+      }
+      if (style.contentVisibility === 'hidden') {
+        return {visible: false, reason: 'content-visibility-hidden', rect: null};
+      }
+      if (current === documentRef.body) break;
+      current = current.parentElement;
+    }
+    if (insideClosedDetails(node)) return {visible: false, reason: 'closed-details', rect: null};
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return {visible: false, reason: 'zero-size', rect};
+    }
+    const scrollX = documentRef.defaultView?.scrollX || 0;
+    const scrollY = documentRef.defaultView?.scrollY || 0;
+    if (rect.right + scrollX <= 0 || rect.bottom + scrollY <= 0) {
+      return {visible: false, reason: 'off-canvas', rect};
+    }
+    if (clippedAway(node, rect, documentRef)) return {visible: false, reason: 'clipped', rect};
+    return {visible: true, reason: null, rect};
+  }
+
+  function insideClosedDetails(node) {
+    let details = node.parentElement?.closest('details:not([open])');
+    while (details) {
+      const summary = details.querySelector(':scope > summary');
+      if (!summary?.contains(node)) return true;
+      details = details.parentElement?.closest('details:not([open])');
+    }
+    return false;
+  }
+
+  // Scroll containers are reachable, so only non-scrollable clipping hides content.
+  function clippedAway(node, rect, documentRef) {
+    for (let parent = node.parentElement; parent && parent !== documentRef.body; parent = parent.parentElement) {
+      const style = documentRef.defaultView.getComputedStyle(parent);
+      const box = parent.getBoundingClientRect();
+      const clipsX = ['hidden', 'clip'].includes(style.overflowX);
+      const clipsY = ['hidden', 'clip'].includes(style.overflowY);
+      if (clipsX && (rect.right <= box.left || rect.left >= box.right)) return true;
+      if (clipsY && (rect.bottom <= box.top || rect.top >= box.bottom)) return true;
+    }
+    return false;
+  }
+
+  function isCovered(node, documentRef) {
+    const rect = node.getBoundingClientRect();
+    const hit = documentRef.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+    );
+    // An ancestor is hit when a review control ignores pointer events; it is not an overlay.
+    return !hit || !(node.contains(hit) || hit.contains(node));
+  }
+
+  // Reachable means the user can see it now or uncover it by scrolling.
+  function isReachable(node, documentRef) {
+    if (!isRendered(node, documentRef)) return false;
+    if (!isCovered(node, documentRef)) return true;
+    const view = documentRef.defaultView;
+    const {scrollX, scrollY} = view;
+    node.scrollIntoView({block: 'center', behavior: 'instant'});
+    const covered = isCovered(node, documentRef);
+    view.scrollTo({left: scrollX, top: scrollY, behavior: 'instant'});
+    return !covered;
+  }
+
+  function renderedText(node, documentRef) {
+    if (!node) return '';
+    const walker = documentRef.createTreeWalker(node, window.NodeFilter.SHOW_TEXT);
+    const chunks = [];
+    while (walker.nextNode()) {
+      const {parentElement, textContent} = walker.currentNode;
+      if (textContent.trim() && isRendered(parentElement, documentRef)) chunks.push(textContent);
+    }
+    return chunks.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function isRendered(node, documentRef) {
+    return visibilitySnapshot(node, documentRef).visible;
+  }
+
+  function visiblePageText(documentRef) {
+    if (!documentRef?.body) return '';
+    const walker = documentRef.createTreeWalker(
+      documentRef.body,
+      window.NodeFilter.SHOW_TEXT,
+    );
+    const chunks = [];
+    let node = walker.nextNode();
+    while (node) {
+      const value = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      const parent = node.parentElement;
+      if (value && parent && isRendered(parent, documentRef)) {
+        chunks.push(value);
+      }
+      node = walker.nextNode();
+    }
+    return chunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function collectAccessibilityMetadata(documentRef) {
+    const screenReaderOnly = Array.from(documentRef?.querySelectorAll('.sr-only') || [])
+      .map((node) => sanitizeReviewText((node.textContent || '').replace(/\s+/g, ' ').trim()))
+      .filter(Boolean);
+    const labelled = Array.from(
+      documentRef?.querySelectorAll('[aria-label], [role], [aria-describedby]') || [],
+    ).slice(0, 200).map((node) => ({
+      kind: node.tagName.toLowerCase(),
+      role: sanitizeReviewText(node.getAttribute('role') || '') || null,
+      aria_label: sanitizeReviewText(node.getAttribute('aria-label') || '') || null,
+      described_by: sanitizeReviewText(node.getAttribute('aria-describedby') || '') || null,
+      rendered: isRendered(node, documentRef),
+    })).filter((item) => item.aria_label || item.described_by || item.role);
+    return {screen_reader_only: screenReaderOnly, labelled};
   }
 
   function collectReviewContent(target, documentRef, profile, identity, pageState) {
-    const visibleText = (documentRef?.body?.innerText || '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    const visibleText = visiblePageText(documentRef);
 
     const headings = Array.from(documentRef?.querySelectorAll('h1, h2, h3') || [])
-      .map((node) => (node.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter((node) => isRendered(node, documentRef))
+      .map((node) => sanitizeReviewText((node.textContent || '').replace(/\s+/g, ' ').trim()))
       .filter(Boolean);
 
     const controls = Array.from(
       documentRef?.querySelectorAll('button, a, input, select, textarea, summary') || [],
-    ).map((node) => {
+    ).filter((node) => isRendered(node, documentRef)).map((node) => {
       const label = (
         node.getAttribute('aria-label')
         || node.textContent
         || node.getAttribute('placeholder')
-        || node.getAttribute('name')
         || node.tagName
       ).replace(/\s+/g, ' ').trim();
       const value = 'value' in node ? String(node.value || '').trim() : '';
       return {
         kind: node.tagName.toLowerCase(),
-        label,
-        value: value || null,
+        label: sanitizeReviewText(label),
+        value: value ? sanitizeReviewText(value) : null,
         disabled: Boolean(node.disabled),
+        aria_disabled: node.getAttribute('aria-disabled') === 'true',
       };
     }).filter((item) => item.label);
 
@@ -379,13 +603,14 @@
       profile_label: profile.label,
       viewport: {width: profile.width, height: profile.height},
       page_state: pageState,
-      source_path: identity.path,
+      source_path: sanitizeReviewPath(identity.path),
       source_review_state: identity.review_state,
       source_media_tab: identity.media_tab,
-      title: documentRef?.title || null,
+      title: documentRef?.title ? sanitizeReviewText(documentRef.title) : null,
       headings,
       controls,
-      visible_text: visibleText,
+      accessibility: collectAccessibilityMetadata(documentRef),
+      visible_text: sanitizeReviewText(visibleText),
     };
   }
 
@@ -399,13 +624,15 @@
   }
 
   function fullyVisible(node, documentRef, profile) {
-    if (!node) return false;
-    const style = documentRef.defaultView?.getComputedStyle(node);
-    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
-    const rect = node.getBoundingClientRect();
+    const snapshot = visibilitySnapshot(node, documentRef);
+    if (!snapshot.visible) return false;
+    const rect = snapshot.rect;
     const viewportHeight = documentRef.documentElement.clientHeight
       || documentRef.defaultView?.innerHeight
       || profile.height;
+    const viewportWidth = documentRef.documentElement.clientWidth
+      || documentRef.defaultView?.innerWidth
+      || profile.width;
     const nav = profile.width <= 820
       ? documentRef.querySelector('.primary-nav')
       : null;
@@ -415,17 +642,30 @@
       : 0;
     return rect.top >= 0
       && rect.bottom <= viewportHeight - mobileReserve
-      && rect.width > 0
-      && rect.height > 0;
+      && rect.left >= 0
+      && rect.right <= viewportWidth + 1;
+  }
+
+  function inViewport(node, documentRef, profile) {
+    const snapshot = visibilitySnapshot(node, documentRef);
+    if (!snapshot.visible) return false;
+    const rect = snapshot.rect;
+    const viewportHeight = documentRef.documentElement.clientHeight
+      || documentRef.defaultView?.innerHeight
+      || profile.height;
+    const viewportWidth = documentRef.documentElement.clientWidth
+      || documentRef.defaultView?.innerWidth
+      || profile.width;
+    return rect.top >= 0
+      && rect.bottom <= viewportHeight + 1
+      && rect.left >= 0
+      && rect.right <= viewportWidth + 1;
   }
 
   function liveCardioTargetsFit(node, documentRef, profile) {
-    if (profile.width > 700) return true;
-    return fullyVisible(
-      node?.querySelector('.cardio-prescription-grid'),
-      documentRef,
-      profile,
-    );
+    const grid = node?.querySelector('.cardio-prescription-grid');
+    if (profile.width > 700) return isRendered(grid, documentRef);
+    return fullyVisible(grid, documentRef, profile);
   }
 
   function auditTouchTargets(documentRef) {
@@ -462,7 +702,9 @@
       checked += 1;
       if (rect.height < 44 || rect.width < 44) {
         failures.push({
-          label: (node.textContent || node.getAttribute('aria-label') || node.tagName).trim(),
+          label: sanitizeReviewText(
+            (node.textContent || node.getAttribute('aria-label') || node.tagName).trim(),
+          ),
           width: Math.round(rect.width),
           height: Math.round(rect.height),
         });
@@ -479,15 +721,26 @@
 
     const text = pageText(documentRef);
     const has = (selector) => Boolean(documentRef.querySelector(selector));
-    const all = (...selectors) => selectors.every((selector) => has(selector));
+    const rendered = (selector) => isRendered(documentRef.querySelector(selector), documentRef);
+    const allRendered = (...selectors) => selectors.every((selector) => rendered(selector));
     const includes = (...values) => values.every((value) => text.includes(value));
-    const noInternalIdentity = !/(hwa_person_id|pep_person_id|menu_person_id|health_profile_id|person_id)/i.test(text);
+    const identityPattern = /(hwa_person_id|pep_person_id|menu_person_id|health_profile_id|person_id)/i;
+    const noInternalIdentity = !identityPattern.test(text)
+      && !identityPattern.test(documentRef.body?.textContent || '');
 
     if (criterionId === 'TODAY-01') {
+      const dashboardRendered = rendered('.coach-dashboard-card');
+      const selectionRendered = rendered('.workout-selection');
+      if (dashboardRendered && !selectionRendered && has('.workout-selection')
+        && profile.width <= 820) {
+        return automatedResult(
+          'REVIEW_REQUIRED',
+          'The coaching dashboard is rendered; the adjacent workout selection is intentionally hidden at phone/tablet widths by the approved 0.1.27 focus rule.',
+          profile,
+        );
+      }
       return automatedResult(
-        all('.coach-dashboard-card', '.workout-selection')
-          ? 'PASS'
-          : 'FAIL',
+        dashboardRendered && selectionRendered ? 'PASS' : 'FAIL',
         'Checked for the approved dark coaching dashboard plus adjacent Week 1 workout-selection surface.',
         profile,
       );
@@ -516,11 +769,12 @@
     }
     if (criterionId === 'TODAY-04') {
       const action = documentRef.querySelector('[data-primary-action="start"], [data-primary-action="resume"]');
+      const actionVisible = action && isRendered(action, documentRef);
       return automatedResult(
-        action ? 'PASS' : 'FAIL',
-        action
-          ? `Primary action is rendered as ${action.dataset.primaryAction}; mutation/resume persistence remains covered by automated integration tests.`
-          : 'No Start or Resume primary action was rendered.',
+        actionVisible ? 'PASS' : 'FAIL',
+        actionVisible
+          ? `Primary action is visibly rendered as ${action.dataset.primaryAction}; mutation/resume persistence remains covered by automated integration tests.`
+          : 'No visible Start or Resume primary action was rendered.',
         profile,
       );
     }
@@ -535,20 +789,52 @@
       );
     }
     if (criterionId === 'TODAY-06') {
+      const dotsNode = documentRef.querySelector('.week-status-dots');
+      const cardioNode = documentRef.querySelector('.weekly-cardio');
+      if (!dotsNode || !cardioNode) {
+        return automatedResult(
+          'FAIL',
+          'Weekly status indicators or weekly cardio evidence are missing from the rendered Today page.',
+          profile,
+        );
+      }
+      const weeklyEvidence = allRendered('.week-status-dots', '.weekly-cardio')
+        && includes('Last workout');
+      if (!weeklyEvidence && profile.width <= 820) {
+        return automatedResult(
+          'REVIEW_REQUIRED',
+          'Weekly cardio evidence is intentionally hidden at phone/tablet widths by the approved 0.1.27 focus rule; review desktop and the Plan surface.',
+          profile,
+        );
+      }
       return automatedResult(
-        all('.week-status-dots', '.weekly-cardio') && includes('Last workout')
-          ? 'PASS'
-          : 'FAIL',
-        'Checked weekly status indicators, Last workout and Weekly cardio evidence surfaces.',
+        weeklyEvidence ? 'PASS' : 'FAIL',
+        'Checked visibly rendered weekly status indicators, Last workout and Weekly cardio evidence surfaces.',
         profile,
       );
     }
     if (criterionId === 'TODAY-07') {
+      const goalNode = documentRef.querySelector('.weekly-goal');
+      if (!goalNode) {
+        return automatedResult(
+          'FAIL',
+          'The approved weekly goal card is missing from the rendered Today page.',
+          profile,
+        );
+      }
+      const weeklyGoal = isRendered(goalNode, documentRef)
+        && includes('150 minutes of moderate activity')
+        && /2\s*[-\u2013\u2014]\s*4 strength sessions/.test(text);
+      if (!weeklyGoal && profile.width <= 820) {
+        return automatedResult(
+          'REVIEW_REQUIRED',
+          'Weekly goal copy is intentionally hidden with workout selection at phone/tablet widths by the approved 0.1.27 focus rule; review desktop and the Plan surface.',
+          profile,
+        );
+      }
       return automatedResult(
-        has('.weekly-goal') && includes('150 minutes of moderate activity', '2–4 strength sessions')
-          ? 'PASS'
-          : 'FAIL',
-        'Checked the approved weekly activity and strength-session goal copy.',
+        weeklyGoal ? 'PASS' : 'FAIL',
+        'Checked the visibly rendered approved weekly activity and strength-session goal copy.',
         profile,
       );
     }
@@ -570,28 +856,30 @@
       }
       if (criterionId === 'STRENGTH-01') {
         return automatedResult(
-          has('#workout-player[data-workout-state="active"]') ? 'PASS' : 'FAIL',
-          'Checked that the active workout player is rendered.',
+          rendered('#workout-player[data-workout-state="active"]') ? 'PASS' : 'FAIL',
+          'Checked that the active workout player is visibly rendered.',
           profile,
         );
       }
       if (criterionId === 'STRENGTH-02') {
-        const floorPress = Array.from(documentRef.querySelectorAll('.strength-item')).some(
-          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press'),
+        const floorPress = Array.from(documentRef.querySelectorAll('.strength-item')).find(
+          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press')
+            && isRendered(node, documentRef),
         );
         return automatedResult(
-          floorPress && has('.workout-progress') ? 'REVIEW_REQUIRED' : 'FAIL',
+          floorPress && rendered('.workout-progress') ? 'REVIEW_REQUIRED' : 'FAIL',
           floorPress
-            ? 'Floor Press and workout progress exist; dominance and coaching hierarchy require visual review.'
-            : 'Floor Press or workout progress was not found.',
+            ? 'Floor Press and workout progress are visibly rendered; dominance and coaching hierarchy require visual review.'
+            : 'A visible Floor Press or workout progress was not found.',
           profile,
         );
       }
       if (criterionId === 'STRENGTH-03') {
         const floorPress = Array.from(documentRef.querySelectorAll('.strength-item')).find(
-          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press'),
+          (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press')
+            && isRendered(node, documentRef),
         );
-        const floorText = floorPress?.textContent || '';
+        const floorText = renderedText(floorPress, documentRef);
         const metrics = /10\s*reps/i.test(floorText)
           && /6(?:\.0+)?\s*kg/i.test(floorText)
           && /2[–-]0[–-]1/.test(floorText);
@@ -604,8 +892,12 @@
         );
       }
       if (criterionId === 'STRENGTH-04') {
-        const completeSet = Array.from(documentRef.querySelectorAll('button, label, span')).some(
-          (node) => /complete set/i.test((node.textContent || '').trim()),
+        const completeSet = Array.from(
+          documentRef.querySelectorAll('.complete-set-button'),
+        ).some(
+          (node) => /complete set/i.test((node.textContent || '').trim())
+            && (profile.width > 700 || inViewport(node, documentRef, profile))
+            && isReachable(node, documentRef),
         );
         return automatedResult(
           completeSet ? 'REVIEW_REQUIRED' : 'FAIL',
@@ -616,11 +908,15 @@
         );
       }
       if (criterionId === 'STRENGTH-05') {
+        const actualVisible = rendered('input[name*="-reps"]')
+          || rendered('input[name*="-duration"]');
+        const effortVisible = allRendered('input[name*="-rpe"]', 'input[name*="-rir"]')
+          || rendered('.set-effort-panel summary');
         return automatedResult(
-          all('input[name*="-reps"]', 'input[name*="-rpe"]', 'input[name*="-rir"]')
-            ? 'PASS'
-            : 'FAIL',
-          'Checked actual reps plus RPE/RIR recording controls.',
+          actualVisible && effortVisible ? 'PASS' : 'FAIL',
+          actualVisible && effortVisible
+            ? 'Checked visibly rendered actual reps plus reachable RPE/RIR effort controls.'
+            : 'Actual reps or the reachable effort-control disclosure is not visibly rendered.',
           profile,
         );
       }
@@ -632,8 +928,8 @@
         const feedback = ['Too easy', 'About right', 'Too hard', 'Pain'].every(
           (value) => text.includes(value),
         );
-        const feedbackVisible = profile.width > 700
-          || fullyVisible(feedbackPanel, documentRef, profile);
+        const feedbackVisible = isRendered(feedbackPanel, documentRef)
+          && (profile.width > 700 || fullyVisible(feedbackPanel, documentRef, profile));
         const touchSized = feedbackButtons.every((button) => {
           const rect = button.getBoundingClientRect();
           return rect.width >= 44 && rect.height >= 44;
@@ -650,9 +946,9 @@
       }
       if (criterionId === 'STRENGTH-07') {
         const mainRest = documentRef.querySelector('[data-main-rest-panel]');
-        const restText = mainRest?.textContent || '';
-        const restVisible = profile.width > 700
-          || fullyVisible(mainRest, documentRef, profile);
+        const restText = renderedText(mainRest, documentRef);
+        const restVisible = isRendered(mainRest, documentRef)
+          && (profile.width > 700 || fullyVisible(mainRest, documentRef, profile));
         return automatedResult(
           mainRest && restVisible && /01:30/.test(restText) ? 'PASS' : 'FAIL',
           mainRest && restVisible && /01:30/.test(restText)
@@ -663,19 +959,24 @@
       }
       if (criterionId === 'STRENGTH-08') {
         return automatedResult(
-          has('.main-rest-next') && includes('Next:')
+          rendered('.main-rest-next') && includes('Next:')
             ? 'PASS'
             : 'FAIL',
-          'Checked the dedicated rest-state next-set preview.',
+          'Checked the visibly rendered dedicated rest-state next-set preview.',
           profile,
         );
       }
       if (criterionId === 'STRENGTH-09') {
+        const secondaryVisible = ['#previous-stage', '#pause-workout', '#skip-stage', '#stop-workout']
+          .every((selector) => {
+            const node = documentRef.querySelector(selector);
+            return node && isReachable(node, documentRef);
+          });
         return automatedResult(
-          all('#previous-stage', '#pause-workout', '#skip-stage', '#next-stage', '#stop-workout')
-            ? 'PASS'
-            : 'FAIL',
-          'Checked Previous, Pause, Skip, Next and Stop controls.',
+          secondaryVisible ? 'PASS' : 'FAIL',
+          secondaryVisible
+            ? 'Previous, Pause, Skip and Stop are visibly rendered secondary controls; Next remains optional where the primary completion path replaces it.'
+            : 'One or more secondary workout controls are hidden, inactive or not rendered.',
           profile,
         );
       }
@@ -683,7 +984,7 @@
         const playerNode = documentRef.querySelector('#workout-player');
         const review = playerNode?.dataset.reviewMode === 'true';
         return automatedResult(
-          playerNode ? 'REVIEW_REQUIRED' : 'FAIL',
+          isRendered(playerNode, documentRef) ? 'REVIEW_REQUIRED' : 'FAIL',
           review
             ? 'Review sandbox intentionally disables writes; live draft persistence remains covered by integration/restart tests.'
             : 'Live workout player is present; draft persistence remains covered by integration/restart tests.',
@@ -696,12 +997,13 @@
       const mediaUnavailable = includes('Media unavailable')
         || includes('Visual guide not yet approved');
       if (criterionId === 'TECH-01') {
-        const movementMedia = has('.exercise-phase img, .exercise-single-demo img');
+        const movementMedia = documentRef.querySelector('.exercise-phase img, .exercise-single-demo img');
+        const movementRendered = movementMedia && isRendered(movementMedia, documentRef);
         return automatedResult(
-          movementMedia && !mediaUnavailable ? 'REVIEW_REQUIRED' : 'FAIL',
-          movementMedia && !mediaUnavailable
-            ? 'Movement-specific local media is rendered; coaching quality requires visual review.'
-            : 'Movement-specific local technique media was not rendered.',
+          movementRendered && !mediaUnavailable ? 'REVIEW_REQUIRED' : 'FAIL',
+          movementRendered && !mediaUnavailable
+            ? 'Movement-specific local media is visibly rendered; coaching quality requires visual review.'
+            : 'Movement-specific local technique media was not visibly rendered.',
           profile,
         );
       }
@@ -716,11 +1018,16 @@
         );
       }
       if (criterionId === 'TECH-03') {
+        const cue = documentRef.querySelector('.cue-list li');
+        const techniqueTab = documentRef.querySelector('[data-media-tab="technique"]');
+        const techniqueReachable = cue
+          && (isRendered(cue, documentRef)
+            || (techniqueTab && isRendered(techniqueTab, documentRef)));
         return automatedResult(
-          has('.cue-list li') ? 'REVIEW_REQUIRED' : 'FAIL',
-          has('.cue-list li')
-            ? 'Movement technique cues are present; coaching quality requires review.'
-            : 'No approved technique cue list was rendered.',
+          techniqueReachable ? 'REVIEW_REQUIRED' : 'FAIL',
+          techniqueReachable
+            ? 'Movement technique cues exist and are visible or reachable from a visibly rendered Technique control; coaching quality requires review.'
+            : 'No approved technique cue list exists or no visible Technique control exposes it.',
           profile,
         );
       }
@@ -775,13 +1082,16 @@
           documentRef,
           profile,
         );
+        const bikeRendered = isRendered(visibleBike, documentRef);
         return automatedResult(
-          bikeModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
-          bikeModelCorrect && liveTargetsVisible
-            ? 'Checked spin-bike cadence/resistance model and confirmed live targets fit above navigation.'
-            : bikeModelCorrect
-              ? 'Spin-bike model is correct, but live targets are clipped below the active viewport.'
-              : 'Spin-bike cadence/resistance model is invalid or contains treadmill-only fields.',
+          bikeRendered && bikeModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
+          bikeRendered && bikeModelCorrect && liveTargetsVisible
+            ? 'Checked visibly rendered spin-bike cadence/resistance model and confirmed live targets fit above navigation.'
+            : !bikeRendered
+              ? 'The active spin-bike stage is not visibly rendered.'
+              : bikeModelCorrect
+                ? 'Spin-bike model is correct, but live targets are clipped below the active viewport.'
+                : 'Spin-bike cadence/resistance model is invalid or contains treadmill-only fields.',
           profile,
         );
       }
@@ -801,13 +1111,16 @@
           documentRef,
           profile,
         );
+        const treadmillRendered = isRendered(visibleTreadmill, documentRef);
         return automatedResult(
-          treadmillModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
-          treadmillModelCorrect && liveTargetsVisible
-            ? 'Checked treadmill speed/incline model and confirmed live targets fit above navigation.'
-            : treadmillModelCorrect
-              ? 'Treadmill model is correct, but live targets are clipped below the active viewport.'
-              : 'Treadmill speed/incline model is invalid, exceeds the 20% equipment cap, or exposes bike-only cadence.',
+          treadmillRendered && treadmillModelCorrect && liveTargetsVisible ? 'PASS' : 'FAIL',
+          treadmillRendered && treadmillModelCorrect && liveTargetsVisible
+            ? 'Checked visibly rendered treadmill speed/incline model and confirmed live targets fit above navigation.'
+            : !treadmillRendered
+              ? 'The active treadmill stage is not visibly rendered.'
+              : treadmillModelCorrect
+                ? 'Treadmill model is correct, but live targets are clipped below the active viewport.'
+                : 'Treadmill speed/incline model is invalid, exceeds the 20% equipment cap, or exposes bike-only cadence.',
           profile,
         );
       }
@@ -823,7 +1136,7 @@
             profile,
           );
         }
-        const bikeText = finisher.textContent || '';
+        const bikeText = isRendered(finisher, documentRef) ? finisher.textContent : '';
         const goodTargets = /15:00/.test(bikeText)
           && /80–90\s*rpm/.test(bikeText)
           && /moderate/i.test(bikeText)
@@ -845,7 +1158,7 @@
       }
       if (criterionId === 'CARDIO-04') {
         const hard = documentRef.querySelector('.cardio-item--hard');
-        const hardText = hard?.textContent || '';
+        const hardText = isRendered(hard, documentRef) ? hard.textContent : '';
         const targets = /00:30/.test(hardText)
           && /85–100\s*rpm/.test(hardText)
           && /RPE\s*7(?:\.0+)?–8(?:\.0+)?/.test(hardText);
@@ -866,7 +1179,7 @@
       }
       if (criterionId === 'CARDIO-05') {
         const recovery = documentRef.querySelector('.cardio-item--recovery');
-        const recoveryText = recovery?.textContent || '';
+        const recoveryText = isRendered(recovery, documentRef) ? recovery.textContent : '';
         const targets = /01:30/.test(recoveryText)
           && /60–75\s*rpm/.test(recoveryText)
           && /Light/i.test(recoveryText)
@@ -887,8 +1200,10 @@
         );
       }
       if (criterionId === 'CARDIO-06') {
+        const actualRpe = Array.from(documentRef.querySelectorAll('.cardio-item input[name*="-rpe"]'))
+          .some((node) => isRendered(node, documentRef));
         return automatedResult(
-          bike && bike.querySelector('input[name*="-rpe"]') ? 'PASS' : 'REVIEW_REQUIRED',
+          actualRpe ? 'PASS' : 'FAIL',
           'Checked separation of prescribed cardio content and actual RPE input where available.',
           profile,
         );
@@ -898,9 +1213,10 @@
     if (criterionId === 'PROGRESS-01') {
       const chart = documentRef.querySelector('svg[data-progress-chart]');
       const points = Number(chart?.dataset.pointCount || 0);
+      const chartVisible = points >= 2 && isRendered(chart, documentRef);
       return automatedResult(
-        chart && points >= 2 ? 'REVIEW_REQUIRED' : 'FAIL',
-        chart && points >= 2
+        chartVisible ? 'REVIEW_REQUIRED' : 'FAIL',
+        chartVisible
           ? `Evidence chart component renders ${points} review points; visual clarity requires review and live mode remains evidence-only.`
           : 'A populated evidence progression chart was not rendered.',
         profile,
@@ -908,14 +1224,14 @@
     }
     if (criterionId === 'PROGRESS-02') {
       return automatedResult(
-        has('.history-timeline') ? 'REVIEW_REQUIRED' : 'FAIL',
+        rendered('.history-timeline') ? 'REVIEW_REQUIRED' : 'FAIL',
         'Recent history exists; product-level usefulness and progression framing require review.',
         profile,
       );
     }
     if (criterionId === 'PROGRESS-03') {
       return automatedResult(
-        all('.progress-kpi-grid', '.history-timeline') ? 'PASS' : 'FAIL',
+        allRendered('.progress-kpi-grid', '.history-timeline') ? 'PASS' : 'FAIL',
         'Checked programme-completion and completed-session evidence surfaces.',
         profile,
       );
@@ -948,7 +1264,7 @@
     }
     if (criterionId === 'LIBRARY-02') {
       return automatedResult(
-        noInternalIdentity && has('.exercise-history-list') ? 'PASS' : 'FAIL',
+        noInternalIdentity && rendered('.exercise-history-list') ? 'PASS' : 'FAIL',
         'Checked person-scoped recent exercise history and absence of internal identity terms.',
         profile,
       );
@@ -969,7 +1285,7 @@
     }
     if (criterionId === 'SETTINGS-02') {
       return automatedResult(
-        has('#calibration-settings') ? 'REVIEW_REQUIRED' : 'FAIL',
+        rendered('#calibration-settings') ? 'REVIEW_REQUIRED' : 'FAIL',
         'Calibration surface exists; consumer wording and progression behaviour require review.',
         profile,
       );
@@ -977,7 +1293,7 @@
     if (criterionId === 'SETTINGS-03') {
       const unsafe = /(https?:\/\/|token|secret|pep_person_id|menu_person_id|hwa_person_id)/i.test(text);
       return automatedResult(
-        has('#integration-settings') && !unsafe ? 'PASS' : 'FAIL',
+        rendered('#integration-settings') && !unsafe ? 'PASS' : 'FAIL',
         unsafe
           ? 'Integration surface exposed endpoint/credential/internal-ID-like content.'
           : 'Integration status is present without detected endpoints, tokens or cross-system IDs.',
@@ -1012,7 +1328,7 @@
     }
     if (criterionId === 'REGRESSION-03') {
       return automatedResult(
-        has('.history-timeline') ? 'REVIEW_REQUIRED' : 'BLOCKED',
+        rendered('.history-timeline') ? 'REVIEW_REQUIRED' : 'BLOCKED',
         has('.history-timeline')
           ? 'History surface is present; canonical Pep export remains verified by automated contract tests.'
           : 'No completed history is available for live review.',
@@ -1429,8 +1745,9 @@
     replaceExternalFrameState(clonedBody);
     removeNonVisualNodes(clonedBody);
     await inlineImages(documentRef.body, clonedBody);
+    sanitizeClonedAttributes(clonedBody);
 
-    const css = collectCss(documentRef);
+    const css = sanitizeReviewText(collectCss(documentRef));
     const fullHeight = viewportOnly
       ? profile.height
       : Math.max(
@@ -1748,7 +2065,7 @@
               width: viewportShot.width,
               height: viewportShot.height,
               page_state: pageState,
-              source_path: identity.path,
+              source_path: sanitizeReviewPath(identity.path),
               source_review_state: identity.review_state,
               source_media_tab: identity.media_tab,
               file: viewportFile,
@@ -1766,7 +2083,7 @@
               width: fullShot.width,
               height: fullShot.height,
               page_state: pageState,
-              source_path: identity.path,
+              source_path: sanitizeReviewPath(identity.path),
               source_review_state: identity.review_state,
               source_media_tab: identity.media_tab,
               file: fullFile,
@@ -1784,7 +2101,7 @@
               width: shot.width,
               height: shot.height,
               page_state: pageState,
-              source_path: identity.path,
+              source_path: sanitizeReviewPath(identity.path),
               source_review_state: identity.review_state,
               source_media_tab: identity.media_tab,
               file: fileName,
@@ -1842,31 +2159,31 @@
         : {};
       files.push({
         name: 'acceptance-specification.json',
-        data: encoder.encode(JSON.stringify(acceptanceSpecification, null, 2)),
+        data: encoder.encode(serializeReviewJson(acceptanceSpecification)),
       });
       files.push({
         name: 'acceptance-results.json',
-        data: encoder.encode(JSON.stringify(acceptanceResults, null, 2)),
+        data: encoder.encode(serializeReviewJson(acceptanceResults)),
       });
       files.push({
         name: 'review-content.json',
-        data: encoder.encode(JSON.stringify({
+        data: encoder.encode(serializeReviewJson({
           format: 'getfit-review-content-v1',
           app_version: document.body.dataset.appVersion,
           generated_at: new Date().toISOString(),
           captures: reviewContent,
-        }, null, 2)),
+        })),
       });
       if (automated) {
         files.push({
           name: 'automated-acceptance-results.json',
-          data: encoder.encode(JSON.stringify({
+          data: encoder.encode(serializeReviewJson({
             format: 'getfit-automated-acceptance-v1',
             app_version: document.body.dataset.appVersion,
             spec_version: acceptanceSpecification.spec_version || null,
             generated_at: new Date().toISOString(),
             results: automatedResults,
-          }, null, 2)),
+          })),
         });
         files.push({
           name: 'automated-review-report.html',
@@ -1875,12 +2192,12 @@
       }
       files.push({
         name: 'review-manifest.json',
-        data: encoder.encode(JSON.stringify(manifest, null, 2)),
+        data: encoder.encode(serializeReviewJson(manifest)),
       });
       if (deviceMode) {
         files.push({
           name: 'device-layout-diagnostics.json',
-          data: encoder.encode(JSON.stringify(deviceDiagnostics, null, 2)),
+          data: encoder.encode(serializeReviewJson(deviceDiagnostics)),
         });
       }
       files.push({
@@ -1983,4 +2300,13 @@
   if (params.get('device') === '1' && params.get('autorun') === '1') {
     window.setTimeout(() => void runDeviceAudit(), 350);
   }
+
+  window.GetfitReviewCapture = Object.freeze({
+    sanitizeReviewPath,
+    sanitizeReviewText,
+    sanitizeClonedAttributes,
+    serializeReviewJson,
+    visibilitySnapshot,
+    evaluateCriterion,
+  });
 })();

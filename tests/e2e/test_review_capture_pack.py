@@ -107,8 +107,10 @@ def test_strength_feedback_and_rest_audit_require_active_viewport_visibility() -
     assert "profile.width > 700" in script
     assert "const feedbackPanel = documentRef.querySelector('[data-set-feedback-panel]')" in script
     assert "feedbackVisible && feedbackButtons.length === 4" in script
-    assert "const restVisible = profile.width > 700" in script
-    assert "|| fullyVisible(mainRest, documentRef, profile)" in script
+    # Wide viewports skip the fold check but never the visibility check; behaviour is
+    # covered in test_0140_qa_remediation.py.
+    assert "const restVisible = isRendered(mainRest, documentRef)" in script
+    assert "fullyVisible(mainRest, documentRef, profile)" in script
     assert "mainRest && restVisible && /01:30/.test(restText) ? 'PASS' : 'FAIL'" in script
 
 
@@ -208,11 +210,77 @@ def test_0135_review_capture_cannot_mix_target_states_or_overlap_runs() -> None:
 
 
 
+def test_review_pack_counts_only_visible_or_rendered_visual_evidence() -> None:
+    script = (STATIC / "review-capture.js").read_text(encoding="utf-8")
+
+    assert "function visibilitySnapshot" in script
+    assert "function isRendered" in script
+    assert "function visiblePageText" in script
+    assert "function collectAccessibilityMetadata" in script
+    assert "hidden-ancestor" in script
+    assert "display-none" in script
+    assert "visibility-hidden" in script
+    assert "transparent" in script
+    assert "content-visibility-hidden" in script
+    assert "zero-size" in script
+    assert ".filter((node) => isRendered(node, documentRef))" in script
+    assert "accessibility: collectAccessibilityMetadata(documentRef)" in script
+    assert "visible_text: sanitizeReviewText(visibleText)" in script
+    assert "const allRendered = (...selectors)" in script
+    assert "isRendered(goalNode, documentRef)" in script
+    assert "allRendered('.week-status-dots', '.weekly-cardio')" in script
+    assert "rendered('input[name*=\"-reps\"]')" in script
+    assert "rendered('.set-effort-panel summary')" in script
+    assert "function inViewport" in script
+    assert "inViewport(node, documentRef, profile)" in script
+    assert "fullyVisible(node, documentRef, profile)" in script
+    assert "'#stop-workout'" in script
+
+
+def test_review_pack_sanitises_ingress_and_internal_identifiers() -> None:
+    script = (STATIC / "review-capture.js").read_text(encoding="utf-8")
+
+    assert "function sanitizeReviewPath" in script
+    assert "function sanitizeReviewText" in script
+    assert "INGRESS_SEGMENT" in script
+    assert "hassio_ingress" in script
+    assert "OPAQUE_SEGMENT" in script
+    assert "UUID_PATTERN" in script
+    assert "source_path: sanitizeReviewPath(identity.path)" in script
+    assert "source_path: identity.path" not in script
+    assert "node.getAttribute('name')" not in script
+    assert "label: sanitizeReviewText(label)" in script
+    assert "value: value ? sanitizeReviewText(value) : null" in script
+    assert "visible_text: sanitizeReviewText(visibleText)" in script
+    assert "title: documentRef?.title ? sanitizeReviewText(documentRef.title) : null" in script
+    assert "function sanitizeClonedAttributes" in script
+    assert "sanitizeClonedAttributes(clonedBody)" in script
+    assert "'data-autosave-url'" in script
+    assert "'data-complete-url'" in script
+    assert "'data-draft-id'" in script
+    assert "window.GetfitReviewCapture = Object.freeze({" in script
+
+
+def test_mobile_cardio_keeps_secondary_controls_without_competing_with_completion() -> None:
+    controls = (STATIC / "controls.css").read_text(encoding="utf-8")
+    workout = (TEMPLATES / "workout.html").read_text(encoding="utf-8")
+
+    assert ".workout-player.is-cardio-stage .workout-command-bar" in controls
+    assert ".workout-player.is-strength-stage .workout-command-bar" in controls
+    assert controls.count(":not(.is-set-feedback):not(.is-resting):not(.is-pain-stop)") >= 2
+    assert "grid-template-columns: repeat(3, minmax(0, 1fr)) !important" in controls
+    assert "min-height: 44px !important" in controls
+    assert "#next-stage {\n    display: none !important;" in controls
+    assert 'aria-label="Stop workout and keep it saved"' in workout
+
+
 def test_review_pack_includes_machine_readable_rendered_content_for_ai_review() -> None:
     script = (STATIC / "review-capture.js").read_text(encoding="utf-8")
 
     assert "function collectReviewContent" in script
-    assert "documentRef?.body?.innerText" in script
+    assert "function visiblePageText" in script
+    assert "visiblePageText(documentRef)" in script
+    assert "visible_text: sanitizeReviewText(visibleText)" in script
     assert "review-content.json" in script
     assert "getfit-review-content-v1" in script
     assert "AI-REVIEW-GUIDE.txt" in script
