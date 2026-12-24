@@ -298,7 +298,8 @@ def test_ci_review_pack_adds_browser_rendered_pngs_without_replacing_vector_evid
     assert "review-content.json" in generator
     assert "vector_source_complete" in generator
     assert "ZIP_DEFLATED" in generator
-    assert '{"ha-phone", "desktop"}' in generator
+    assert '{"ha-phone", "tablet", "desktop"}' in generator
+    assert "_require_complete_captures(captures)" in generator
 
 
 def test_review_pack_workflow_cancels_stale_runs_and_limits_artifact_retention() -> None:

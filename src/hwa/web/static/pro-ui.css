@@ -3,12 +3,12 @@
 
 :root {
   --pro-green: #2fbf71;
-  --pro-green-strong: #25a960;
+  --pro-green-strong: #176d42;
   --pro-green-soft: rgba(47, 191, 113, .12);
   --pro-cream: #f6f2e9;
   --pro-paper: #fffdf8;
   --pro-ink: #161914;
-  --pro-muted: #6f756c;
+  --pro-muted: #575e55;
   --pro-line: rgba(30, 39, 30, .12);
   --pro-card: rgba(255, 253, 248, .94);
   --pro-card-soft: #f1eee6;
@@ -438,6 +438,8 @@ strong,
 
   .primary-nav {
     position: fixed !important;
+    /* Earlier layers set a sticky top; combined with bottom it stretches the bar. */
+    top: auto !important;
     z-index: 90 !important;
     left: 0 !important;
     right: 0 !important;
@@ -522,8 +524,7 @@ strong,
 
   /* Plan owns programme browsing on phone; Today stays focused. */
   .workout-selection,
-  .coach-progress-snapshot,
-  .weekly-cardio {
+  .coach-progress-snapshot {
     display: none !important;
   }
 
