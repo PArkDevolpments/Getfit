@@ -1,0 +1,132 @@
+/* GF-0140-05: semantic text colours, loaded last.
+   Earlier theme layers hard-code dark-shell ink that is unreadable on the approved
+   light surfaces (and the reverse in dark mode). Text roles resolve here to the
+   product tokens so each role meets WCAG AA in both colour schemes. */
+
+:root {
+  --text-strong: var(--pro-ink);
+  --text-muted: var(--pro-muted);
+  --text-accent: var(--pro-green-strong);
+  --action-fill: linear-gradient(180deg, var(--btn-green-hi), var(--btn-green-lo));
+}
+
+/* Strong: values, headings and measurements. */
+html body .app-header__person strong,
+html body .coach-progress-snapshot__heading h3,
+html body .coach-target-row strong,
+html body .weekly-cardio__heading strong,
+html body .workout-selection__header h2,
+html body .workout-select-row__copy strong,
+html body .workout-select-row__copy span,
+html body .weekly-goal__copy strong,
+html body .weekly-goal__progress > strong,
+html body .plan-note h2,
+html body .progress-chart-empty strong,
+html body .library-hero__badge strong,
+html body .strength-secondary-prescription strong,
+html body .rest-timer__display,
+html body .interval-next-card strong,
+html body .strength-primary-metrics strong,
+html body .main-rest-ring strong,
+html body .main-rest-next strong,
+html body .set-feedback-panel h3,
+html body .pain-stop-panel h3,
+html body .cardio-timer--hero .cardio-timer__display {
+  color: var(--text-strong) !important;
+  text-shadow: none !important;
+}
+
+/* Muted: supporting copy that must still be read. */
+html body .primary-nav__item:not(.is-active),
+html body .coach-status-copy--muted,
+html body .coach-empty-copy,
+html body .coach-target-row span,
+html body .weekly-cardio__heading span,
+html body .weekly-goal__copy span,
+html body .workout-select-row__copy small,
+html body .progress-chart-empty span,
+html body .empty-state,
+html body .library-hero__badge span,
+html body[data-active-nav] .metric-caption,
+html body[data-active-nav] .progress-kpi .metric-caption,
+html body[data-active-nav] .cardio-prescription-grid span,
+html body .strength-primary-metrics span,
+html body .main-rest-next,
+html body .set-effort-panel summary small,
+html body .set-stepper-label span,
+html body .set-feedback-help,
+html body .pain-stop-panel > p:not(.eyebrow),
+html body .interval-next-card span,
+html body .actual-entry-panel summary,
+html body .actual-entry-panel small {
+  color: var(--text-muted) !important;
+}
+
+/* Accent: labels and text links. */
+html body .coach-link,
+html body .exercise-card__open,
+html body .technique-action,
+html body .plan-week-chip,
+html body .status-pill--ready {
+  color: var(--text-accent) !important;
+}
+
+/* Filled actions keep white ink on a green dark enough to carry it. */
+html[data-viewport-band] body .workout-player .complete-set-button,
+html body .complete-set-button {
+  color: #fff !important;
+  background: var(--action-fill) !important;
+}
+
+html body .complete-set-button span {
+  color: #fff !important;
+}
+
+html body .exercise-phase figcaption span {
+  color: #fff !important;
+  background: var(--btn-green) !important;
+}
+
+html body .interval-state-banner--recovery {
+  background: linear-gradient(90deg, #17603f, #12492f) !important;
+}
+
+/* Segment completion stays secondary to the timer, on a surface it can be read on. */
+html body .cardio-completion-toggle {
+  border: 1px solid var(--pro-line) !important;
+  background: var(--pro-green-soft) !important;
+}
+
+html body .cardio-completion-toggle span {
+  color: var(--text-accent) !important;
+}
+
+/* Small effort descriptions carry the choice's meaning, so they are not dimmed. */
+html body .workout-player .set-feedback-options button small {
+  color: var(--text-strong) !important;
+  opacity: 1 !important;
+}
+
+/* The countdown caption sits on the tinted dial. */
+html body[data-active-nav] .cardio-timer--hero .metric-caption {
+  color: var(--text-strong) !important;
+}
+
+/* Feedback, rest and pain states share the product surface at every width. */
+html body .set-feedback-panel,
+html body .main-rest-panel,
+html body .pain-stop-panel {
+  border-color: var(--pro-line) !important;
+  background: var(--pro-paper) !important;
+}
+
+/* An empty track must look empty: only the fill may read as progress. */
+html body .weekly-cardio__track {
+  background: var(--pro-line) !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  html body .workout-player .workout-command-bar #pause-workout {
+    background: linear-gradient(180deg, #10231d, #0b1b17) !important;
+  }
+}

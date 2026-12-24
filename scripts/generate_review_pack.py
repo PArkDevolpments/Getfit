@@ -29,7 +29,8 @@ from hwa.services.production_bootstrap import (
     bootstrap_production,
 )
 
-_AI_PNG_PROFILES = frozenset({"ha-phone", "desktop"})
+_AI_PNG_PROFILES = frozenset({"ha-phone", "tablet", "desktop"})
+_REVIEW_PROFILES = frozenset({"ha-phone", "phone", "tablet", "desktop"})
 
 
 def _free_port() -> int:
@@ -73,6 +74,20 @@ def _build_review_app(database_path: Path):
         equipment_profile=build_installation_equipment_profile(),
     )
     return app, engine
+
+
+def _require_complete_captures(captures: list[Any]) -> None:
+    """Fail when any reviewed page is missing evidence for a required viewport."""
+    profiles_by_page: dict[str, set[str]] = {}
+    for capture in captures:
+        profiles_by_page.setdefault(str(capture["page"]), set()).add(str(capture["profile"]))
+    missing = {
+        page: sorted(_REVIEW_PROFILES - profiles)
+        for page, profiles in profiles_by_page.items()
+        if not profiles >= _REVIEW_PROFILES
+    }
+    if not profiles_by_page or missing:
+        raise RuntimeError(f"review pack is incomplete: {missing or 'no captures'}")
 
 
 def _rasterise_svg(
@@ -167,6 +182,7 @@ def _enrich_pack_for_ai(pack_path: Path, context: BrowserContext) -> None:
     captures = manifest.get("captures")
     if not isinstance(captures, list):
         raise RuntimeError("review manifest does not contain a capture list")
+    _require_complete_captures(captures)
 
     selected = [
         capture
@@ -221,7 +237,7 @@ def _enrich_pack_for_ai(pack_path: Path, context: BrowserContext) -> None:
         b"Getfit AI Review Guide\n\n"
         b"Read review-content.json first for rendered text, headings and controls. "
         b"Inspect ai-screenshots/*.png for actual browser-rendered visual evidence at the "
-        b"Home Assistant phone and desktop extremes. The SVG files are complete lossless "
+        b"Home Assistant phone, tablet and desktop widths. The SVG files are complete lossless "
         b"backing evidence; some text-only extractors truncate large SVG source inside the "
         b"embedded CSS, so that truncation must not be treated as a broken Getfit export.\n"
     )

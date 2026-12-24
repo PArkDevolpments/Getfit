@@ -78,6 +78,8 @@
     );
   }
 
+  const MAX_BOTTOM_NAV_HEIGHT = 120;
+
   const PRIVATE_ATTRIBUTES = new Set([
     'name',
     'data-autosave-url',
@@ -800,13 +802,6 @@
       }
       const weeklyEvidence = allRendered('.week-status-dots', '.weekly-cardio')
         && includes('Last workout');
-      if (!weeklyEvidence && profile.width <= 820) {
-        return automatedResult(
-          'REVIEW_REQUIRED',
-          'Weekly cardio evidence is intentionally hidden at phone/tablet widths by the approved 0.1.27 focus rule; review desktop and the Plan surface.',
-          profile,
-        );
-      }
       return automatedResult(
         weeklyEvidence ? 'PASS' : 'FAIL',
         'Checked visibly rendered weekly status indicators, Last workout and Weekly cardio evidence surfaces.',
@@ -1346,6 +1341,16 @@
       );
     }
     if (criterionId === 'REGRESSION-05') {
+      const navHeight = profile.width <= 820
+        ? documentRef.querySelector('.primary-nav')?.getBoundingClientRect().height || 0
+        : 0;
+      if (navHeight > MAX_BOTTOM_NAV_HEIGHT) {
+        return automatedResult(
+          'FAIL',
+          `Bottom navigation is ${Math.round(navHeight)}px tall and covers the product surface.`,
+          profile,
+        );
+      }
       const root = documentRef.documentElement;
       const horizontalOverflow = root.scrollWidth > root.clientWidth + 4;
       const fitCriticalVerticalOverflow = sandboxStateTargets.has(target.key)

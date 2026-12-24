@@ -89,6 +89,16 @@
       </section>
     </div>
 
+    <section class="weekly-cardio" aria-label="Weekly cardio progress">
+      <div class="weekly-cardio__heading">
+        <span>Weekly cardio</span>
+        <strong>{{ home.weekly_cardio_minutes }} / {{ home.weekly_cardio_goal_minutes }} min</strong>
+      </div>
+      <div class="weekly-cardio__track">
+        <span style="width: {{ home.weekly_cardio_percent }}%"></span>
+      </div>
+    </section>
+
     <section class="recent-workouts-card" aria-labelledby="recent-workouts-title">
       <div class="recent-workouts-card__heading">
         <h3 id="recent-workouts-title">Recent workouts</h3>
@@ -129,16 +139,6 @@
         {% else %}
           <p class="coach-empty-copy">Current strength targets will appear when an approved session is available.</p>
         {% endif %}
-      </div>
-    </section>
-
-    <section class="weekly-cardio" aria-label="Weekly cardio progress">
-      <div class="weekly-cardio__heading">
-        <span>Weekly cardio</span>
-        <strong>{{ home.weekly_cardio_minutes }} / {{ home.weekly_cardio_goal_minutes }} min</strong>
-      </div>
-      <div class="weekly-cardio__track">
-        <span style="width: {{ home.weekly_cardio_percent }}%"></span>
       </div>
     </section>
     {% endif %}
