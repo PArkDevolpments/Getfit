@@ -651,10 +651,18 @@
       && !identityPattern.test(documentRef.body?.textContent || '');
 
     if (criterionId === 'TODAY-01') {
+      const dashboardRendered = rendered('.coach-dashboard-card');
+      const selectionRendered = rendered('.workout-selection');
+      if (dashboardRendered && !selectionRendered && has('.workout-selection')
+        && profile.width <= 820) {
+        return automatedResult(
+          'REVIEW_REQUIRED',
+          'The coaching dashboard is rendered; the adjacent workout selection is intentionally hidden at phone/tablet widths by the approved 0.1.27 focus rule.',
+          profile,
+        );
+      }
       return automatedResult(
-        all('.coach-dashboard-card', '.workout-selection')
-          ? 'PASS'
-          : 'FAIL',
+        dashboardRendered && selectionRendered ? 'PASS' : 'FAIL',
         'Checked for the approved dark coaching dashboard plus adjacent Week 1 workout-selection surface.',
         profile,
       );
@@ -2216,5 +2224,6 @@
     sanitizeReviewText,
     sanitizeClonedAttributes,
     visibilitySnapshot,
+    evaluateCriterion,
   });
 })();

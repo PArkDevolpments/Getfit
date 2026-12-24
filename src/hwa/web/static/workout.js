@@ -35,6 +35,7 @@
   let restInterval = null;
   let feedbackSet = null;
   let restoredUiState = {};
+  let completionAttempt = null;
   const cardioTimers = [];
 
   const valueOf = (name) => document.querySelector(`[name="${name}"]`);
@@ -662,32 +663,54 @@
     return firstIncomplete === -1 ? Math.max(0, stages.length - 1) : firstIncomplete;
   }
 
+  // A retry must replay the exact command: the server binds the idempotency key to the
+  // whole request, so regenerated timestamps would turn a lost response into a conflict.
+  function completionCommand() {
+    const event = completionEvent();
+    const evidence = JSON.stringify([event.effort, event.performance]);
+    if (completionAttempt?.evidence !== evidence) {
+      completionAttempt = {
+        evidence,
+        body: JSON.stringify({
+          idempotency_key: `complete:${player.dataset.draftId}`,
+          completed_at: new Date().toISOString(),
+          event
+        })
+      };
+    }
+    return completionAttempt.body;
+  }
+
+  function completionFailureMessage(code) {
+    if (code === 'IDEMPOTENCY_CONFLICT') {
+      return 'This workout was already completed with the details from your earlier attempt. Later changes were not saved.';
+    }
+    if (code) return `Workout not completed: ${code}. Your draft remains saved.`;
+    return 'Completion not confirmed because the connection failed. Select Complete workout to try again.';
+  }
+
   async function completeWorkout() {
     if (!completeButton || reviewMode) return;
     completeButton.disabled = true;
     completeButton.setAttribute('aria-busy', 'true');
     if (completionStatus) completionStatus.textContent = 'Saving final workout…';
     await autosave();
+    let failureCode = null;
     try {
       const response = await fetch(player.dataset.completeUrl, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          idempotency_key: `complete:${player.dataset.draftId}`,
-          completed_at: new Date().toISOString(),
-          event: completionEvent()
-        })
+        body: completionCommand()
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
-        throw new Error(payload?.detail?.code || 'WORKOUT_COMPLETION_FAILED');
+        failureCode = payload?.detail?.code || 'WORKOUT_COMPLETION_FAILED';
+        throw new Error(failureCode);
       }
       if (completionStatus) completionStatus.textContent = 'Workout completed and saved.';
       window.location.assign(player.dataset.todayUrl || './');
-    } catch (error) {
-      if (completionStatus) {
-        completionStatus.textContent = `Workout not completed: ${error.message}. Your draft remains saved.`;
-      }
+    } catch (_) {
+      if (completionStatus) completionStatus.textContent = completionFailureMessage(failureCode);
       completeButton.disabled = false;
       completeButton.removeAttribute('aria-busy');
     }
