@@ -123,7 +123,11 @@ def _canonical_event(
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"code": "INVALID_WORKOUT_EVENT", "errors": exc.errors()},
+            detail={
+                "code": "INVALID_WORKOUT_EVENT",
+                # Context can hold exception objects, which are not JSON serialisable.
+                "errors": exc.errors(include_url=False, include_context=False, include_input=False),
+            },
         ) from exc
 
 

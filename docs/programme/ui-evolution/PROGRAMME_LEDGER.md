@@ -20,12 +20,12 @@ GitHub issue numbers below are the governed backlog created for this programme.
 
 | Workstream | Status | GitHub issue | Dependencies | Primary owner lane | Release gate |
 |---|---|---:|---|---|---|
-| GF-0140-01 Review-pack visibility correctness | REVIEW | #74 | none | Visual QA + Frontend | pending independent review + CI |
-| GF-0140-02 Review-pack privacy sanitisation | REVIEW | #75 | none | Security/Privacy + Frontend | pending independent review + CI |
-| GF-0140-03 Mobile workout secondary controls | REVIEW | #76 | none | Frontend + Product/UX | pending independent review + CI |
-| GF-0140-04 Today responsive contract alignment | PLANNED | #77 | none | Product/UX + Frontend | pending |
-| GF-0140-05 Accessibility contrast closure | PLANNED | #78 | none | Accessibility + Frontend | pending |
-| GF-0140-06 Tablet review-capture reliability | PLANNED | #79 | GF-0140-01 related | Visual QA + Frontend | pending |
+| GF-0140-01 Review-pack visibility correctness | REVIEW | #74 | none | Visual QA + Frontend | PR #104: security approved; QA re-review + CI pending |
+| GF-0140-02 Review-pack privacy sanitisation | REVIEW | #75 | none | Security/Privacy + Frontend | PR #104: security approved; QA re-review + CI pending |
+| GF-0140-03 Mobile workout secondary controls | REVIEW | #76 | none | Frontend + Product/UX | PR #104: security approved; QA re-review + CI pending |
+| GF-0140-04 Today responsive contract alignment | REVIEW | #77 | none | Product/UX + Frontend | PR #105: independent review + CI pending |
+| GF-0140-05 Accessibility contrast closure | REVIEW | #78 | none | Accessibility + Frontend | PR #105: independent review + CI pending |
+| GF-0140-06 Tablet review-capture reliability | REVIEW | #79 | GF-0140-01 related | Visual QA + Frontend | PR #105: independent review + CI pending |
 
 ## 0.2.0 — Core premium journey
 
