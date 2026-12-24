@@ -36,6 +36,7 @@
   let feedbackSet = null;
   let restoredUiState = {};
   let completionAttempt = null;
+  let changedElsewhere = false;
   const cardioTimers = [];
 
   const valueOf = (name) => document.querySelector(`[name="${name}"]`);
@@ -124,6 +125,7 @@
       if (response.status === 409) {
         const detail = await response.json().catch(() => ({}));
         if (detail?.detail?.code === 'DRAFT_VERSION_CONFLICT') {
+          changedElsewhere = true;
           if (saveStatus) saveStatus.textContent = 'Changed elsewhere · reload to continue';
           for (const input of formInputs) input.disabled = true;
           if (completeButton) completeButton.disabled = true;
@@ -663,8 +665,9 @@
     return firstIncomplete === -1 ? Math.max(0, stages.length - 1) : firstIncomplete;
   }
 
-  // A retry must replay the exact command: the server binds the idempotency key to the
-  // whole request, so regenerated timestamps would turn a lost response into a conflict.
+  // While the outcome is unknown a retry must replay the exact command: the server binds
+  // the idempotency key to the whole request, so regenerated timestamps would turn a lost
+  // response into a conflict. A definite rejection clears the attempt so it is rebuilt.
   function completionCommand() {
     const event = completionEvent();
     const evidence = JSON.stringify([event.effort, event.performance]);
@@ -683,10 +686,22 @@
 
   function completionFailureMessage(code) {
     if (code === 'IDEMPOTENCY_CONFLICT') {
-      return 'This workout was already completed with the details from your earlier attempt. Later changes were not saved.';
+      return 'This workout was already completed with different details. The changes shown here were not saved.';
     }
     if (code) return `Workout not completed: ${code}. Your draft remains saved.`;
-    return 'Completion not confirmed because the connection failed. Select Complete workout to try again.';
+    return 'Completion not confirmed because no clear reply was received. Select Complete workout to try again.';
+  }
+
+  async function saveBeforeCompletion() {
+    await autosave();
+    while (saving) await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+
+  // Only a client-error response with a known code proves that nothing was recorded.
+  async function rejectionCode(response) {
+    if (response.status < 400 || response.status >= 500) return null;
+    const payload = await response.json().catch(() => null);
+    return payload?.detail?.code || null;
   }
 
   async function completeWorkout() {
@@ -694,7 +709,14 @@
     completeButton.disabled = true;
     completeButton.setAttribute('aria-busy', 'true');
     if (completionStatus) completionStatus.textContent = 'Saving final workout…';
-    await autosave();
+    await saveBeforeCompletion();
+    if (changedElsewhere) {
+      if (completionStatus) {
+        completionStatus.textContent = 'Workout not completed: it was changed elsewhere. Reload to continue.';
+      }
+      completeButton.removeAttribute('aria-busy');
+      return;
+    }
     let failureCode = null;
     try {
       const response = await fetch(player.dataset.completeUrl, {
@@ -703,9 +725,9 @@
         body: completionCommand()
       });
       if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        failureCode = payload?.detail?.code || 'WORKOUT_COMPLETION_FAILED';
-        throw new Error(failureCode);
+        failureCode = await rejectionCode(response);
+        if (failureCode) completionAttempt = null;
+        throw new Error(failureCode || 'WORKOUT_COMPLETION_UNCONFIRMED');
       }
       if (completionStatus) completionStatus.textContent = 'Workout completed and saved.';
       window.location.assign(player.dataset.todayUrl || './');

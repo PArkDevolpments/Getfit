@@ -45,9 +45,12 @@
   const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
   const nextFrame = () => new Promise((resolve) => window.requestAnimationFrame(resolve));
 
-  const INGRESS_SEGMENT = /\/api\/hassio_ingress\/[^/?#]+/gi;
+  const INGRESS_SEGMENT = /(?:\/|%2F)?api(?:\/|%2F)hassio_ingress(?:\/|%2F)[^/?#%\s"')]+/gi;
   const OPAQUE_SEGMENT = /\/(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}(?=\/|$)/g;
-  const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+  const UUID_PATTERN = /(?<![0-9a-f])(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})(?![0-9a-f])/gi;
+  const SECRET_PARAMETER = /([?&](?:access_)?(?:token|signature|sig|auth)=)[^&#\s"']+/gi;
+  const IDENTITY_FIELD = /\b(?:[a-z]+_)*(?:person_?id|health_profile_id)\b(?:["']?\s*[:=]\s*["']?[A-Za-z0-9_-]+)?/gi;
+  const PERSON_KEY = /\bhwa-[a-z0-9]+\b/gi;
 
   function sanitizeReviewPath(value) {
     if (!value) return '';
@@ -60,12 +63,19 @@
   function sanitizeReviewText(value) {
     return String(value ?? '')
       .replace(INGRESS_SEGMENT, '[ingress-route]')
+      .replace(SECRET_PARAMETER, '$1[redacted]')
       .replace(UUID_PATTERN, '[uuid]')
-      .replace(
-        /\b(?:hwa|pep|menu|health)(?:_profile)?_person_id\b(?:\s*[:=]\s*[A-Za-z0-9_-]+)?/gi,
-        '[person-id]',
-      )
-      .replace(/\bperson_id\b(?:\s*[:=]\s*[A-Za-z0-9_-]+)?/gi, '[person-id]');
+      .replace(IDENTITY_FIELD, '[person-id]')
+      .replace(PERSON_KEY, '[person-id]');
+  }
+
+  // Sanitise values rather than serialised JSON so redaction cannot break its syntax.
+  function serializeReviewJson(value) {
+    return JSON.stringify(
+      value,
+      (_key, item) => (typeof item === 'string' ? sanitizeReviewText(item) : item),
+      2,
+    );
   }
 
   const MAX_BOTTOM_NAV_HEIGHT = 120;
@@ -80,7 +90,16 @@
     'data-effort-manual-name',
   ]);
 
+  function removeUnrenderedMarkup(root) {
+    root.querySelectorAll('template').forEach((node) => node.remove());
+    const walker = root.ownerDocument.createTreeWalker(root, window.NodeFilter.SHOW_COMMENT);
+    const comments = [];
+    while (walker.nextNode()) comments.push(walker.currentNode);
+    comments.forEach((node) => node.remove());
+  }
+
   function sanitizeClonedAttributes(root) {
+    removeUnrenderedMarkup(root);
     const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
     for (const node of nodes) {
       for (const attribute of Array.from(node.attributes || [])) {
@@ -443,11 +462,74 @@
       if (current === documentRef.body) break;
       current = current.parentElement;
     }
+    if (insideClosedDetails(node)) return {visible: false, reason: 'closed-details', rect: null};
     const rect = node.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
       return {visible: false, reason: 'zero-size', rect};
     }
+    const scrollX = documentRef.defaultView?.scrollX || 0;
+    const scrollY = documentRef.defaultView?.scrollY || 0;
+    if (rect.right + scrollX <= 0 || rect.bottom + scrollY <= 0) {
+      return {visible: false, reason: 'off-canvas', rect};
+    }
+    if (clippedAway(node, rect, documentRef)) return {visible: false, reason: 'clipped', rect};
     return {visible: true, reason: null, rect};
+  }
+
+  function insideClosedDetails(node) {
+    let details = node.parentElement?.closest('details:not([open])');
+    while (details) {
+      const summary = details.querySelector(':scope > summary');
+      if (!summary?.contains(node)) return true;
+      details = details.parentElement?.closest('details:not([open])');
+    }
+    return false;
+  }
+
+  // Scroll containers are reachable, so only non-scrollable clipping hides content.
+  function clippedAway(node, rect, documentRef) {
+    for (let parent = node.parentElement; parent && parent !== documentRef.body; parent = parent.parentElement) {
+      const style = documentRef.defaultView.getComputedStyle(parent);
+      const box = parent.getBoundingClientRect();
+      const clipsX = ['hidden', 'clip'].includes(style.overflowX);
+      const clipsY = ['hidden', 'clip'].includes(style.overflowY);
+      if (clipsX && (rect.right <= box.left || rect.left >= box.right)) return true;
+      if (clipsY && (rect.bottom <= box.top || rect.top >= box.bottom)) return true;
+    }
+    return false;
+  }
+
+  function isCovered(node, documentRef) {
+    const rect = node.getBoundingClientRect();
+    const hit = documentRef.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+    );
+    // An ancestor is hit when a review control ignores pointer events; it is not an overlay.
+    return !hit || !(node.contains(hit) || hit.contains(node));
+  }
+
+  // Reachable means the user can see it now or uncover it by scrolling.
+  function isReachable(node, documentRef) {
+    if (!isRendered(node, documentRef)) return false;
+    if (!isCovered(node, documentRef)) return true;
+    const view = documentRef.defaultView;
+    const {scrollX, scrollY} = view;
+    node.scrollIntoView({block: 'center', behavior: 'instant'});
+    const covered = isCovered(node, documentRef);
+    view.scrollTo({left: scrollX, top: scrollY, behavior: 'instant'});
+    return !covered;
+  }
+
+  function renderedText(node, documentRef) {
+    if (!node) return '';
+    const walker = documentRef.createTreeWalker(node, window.NodeFilter.SHOW_TEXT);
+    const chunks = [];
+    while (walker.nextNode()) {
+      const {parentElement, textContent} = walker.currentNode;
+      if (textContent.trim() && isRendered(parentElement, documentRef)) chunks.push(textContent);
+    }
+    return chunks.join(' ').replace(/\s+/g, ' ').trim();
   }
 
   function isRendered(node, documentRef) {
@@ -481,7 +563,7 @@
       documentRef?.querySelectorAll('[aria-label], [role], [aria-describedby]') || [],
     ).slice(0, 200).map((node) => ({
       kind: node.tagName.toLowerCase(),
-      role: node.getAttribute('role') || null,
+      role: sanitizeReviewText(node.getAttribute('role') || '') || null,
       aria_label: sanitizeReviewText(node.getAttribute('aria-label') || '') || null,
       described_by: sanitizeReviewText(node.getAttribute('aria-describedby') || '') || null,
       rendered: isRendered(node, documentRef),
@@ -583,12 +665,9 @@
   }
 
   function liveCardioTargetsFit(node, documentRef, profile) {
-    if (profile.width > 700) return true;
-    return fullyVisible(
-      node?.querySelector('.cardio-prescription-grid'),
-      documentRef,
-      profile,
-    );
+    const grid = node?.querySelector('.cardio-prescription-grid');
+    if (profile.width > 700) return isRendered(grid, documentRef);
+    return fullyVisible(grid, documentRef, profile);
   }
 
   function auditTouchTargets(documentRef) {
@@ -646,7 +725,6 @@
     const has = (selector) => Boolean(documentRef.querySelector(selector));
     const rendered = (selector) => isRendered(documentRef.querySelector(selector), documentRef);
     const allRendered = (...selectors) => selectors.every((selector) => rendered(selector));
-    const all = (...selectors) => selectors.every((selector) => has(selector));
     const includes = (...values) => values.every((value) => text.includes(value));
     const identityPattern = /(hwa_person_id|pep_person_id|menu_person_id|health_profile_id|person_id)/i;
     const noInternalIdentity = !identityPattern.test(text)
@@ -796,7 +874,7 @@
           (node) => (node.dataset.exerciseId || '').includes('dumbbell_floor_press')
             && isRendered(node, documentRef),
         );
-        const floorText = floorPress?.textContent || '';
+        const floorText = renderedText(floorPress, documentRef);
         const metrics = /10\s*reps/i.test(floorText)
           && /6(?:\.0+)?\s*kg/i.test(floorText)
           && /2[–-]0[–-]1/.test(floorText);
@@ -813,7 +891,8 @@
           documentRef.querySelectorAll('.complete-set-button'),
         ).some(
           (node) => /complete set/i.test((node.textContent || '').trim())
-            && inViewport(node, documentRef, profile),
+            && (profile.width > 700 || inViewport(node, documentRef, profile))
+            && isReachable(node, documentRef),
         );
         return automatedResult(
           completeSet ? 'REVIEW_REQUIRED' : 'FAIL',
@@ -844,8 +923,8 @@
         const feedback = ['Too easy', 'About right', 'Too hard', 'Pain'].every(
           (value) => text.includes(value),
         );
-        const feedbackVisible = profile.width > 700
-          || fullyVisible(feedbackPanel, documentRef, profile);
+        const feedbackVisible = isRendered(feedbackPanel, documentRef)
+          && (profile.width > 700 || fullyVisible(feedbackPanel, documentRef, profile));
         const touchSized = feedbackButtons.every((button) => {
           const rect = button.getBoundingClientRect();
           return rect.width >= 44 && rect.height >= 44;
@@ -862,9 +941,9 @@
       }
       if (criterionId === 'STRENGTH-07') {
         const mainRest = documentRef.querySelector('[data-main-rest-panel]');
-        const restText = mainRest?.textContent || '';
-        const restVisible = profile.width > 700
-          || fullyVisible(mainRest, documentRef, profile);
+        const restText = renderedText(mainRest, documentRef);
+        const restVisible = isRendered(mainRest, documentRef)
+          && (profile.width > 700 || fullyVisible(mainRest, documentRef, profile));
         return automatedResult(
           mainRest && restVisible && /01:30/.test(restText) ? 'PASS' : 'FAIL',
           mainRest && restVisible && /01:30/.test(restText)
@@ -886,7 +965,7 @@
         const secondaryVisible = ['#previous-stage', '#pause-workout', '#skip-stage', '#stop-workout']
           .every((selector) => {
             const node = documentRef.querySelector(selector);
-            return node && isRendered(node, documentRef);
+            return node && isReachable(node, documentRef);
           });
         return automatedResult(
           secondaryVisible ? 'PASS' : 'FAIL',
@@ -900,7 +979,7 @@
         const playerNode = documentRef.querySelector('#workout-player');
         const review = playerNode?.dataset.reviewMode === 'true';
         return automatedResult(
-          playerNode ? 'REVIEW_REQUIRED' : 'FAIL',
+          isRendered(playerNode, documentRef) ? 'REVIEW_REQUIRED' : 'FAIL',
           review
             ? 'Review sandbox intentionally disables writes; live draft persistence remains covered by integration/restart tests.'
             : 'Live workout player is present; draft persistence remains covered by integration/restart tests.',
@@ -1052,7 +1131,7 @@
             profile,
           );
         }
-        const bikeText = finisher.textContent || '';
+        const bikeText = isRendered(finisher, documentRef) ? finisher.textContent : '';
         const goodTargets = /15:00/.test(bikeText)
           && /80–90\s*rpm/.test(bikeText)
           && /moderate/i.test(bikeText)
@@ -1074,7 +1153,7 @@
       }
       if (criterionId === 'CARDIO-04') {
         const hard = documentRef.querySelector('.cardio-item--hard');
-        const hardText = hard?.textContent || '';
+        const hardText = isRendered(hard, documentRef) ? hard.textContent : '';
         const targets = /00:30/.test(hardText)
           && /85–100\s*rpm/.test(hardText)
           && /RPE\s*7(?:\.0+)?–8(?:\.0+)?/.test(hardText);
@@ -1095,7 +1174,7 @@
       }
       if (criterionId === 'CARDIO-05') {
         const recovery = documentRef.querySelector('.cardio-item--recovery');
-        const recoveryText = recovery?.textContent || '';
+        const recoveryText = isRendered(recovery, documentRef) ? recovery.textContent : '';
         const targets = /01:30/.test(recoveryText)
           && /60–75\s*rpm/.test(recoveryText)
           && /Light/i.test(recoveryText)
@@ -1116,8 +1195,10 @@
         );
       }
       if (criterionId === 'CARDIO-06') {
+        const actualRpe = Array.from(documentRef.querySelectorAll('.cardio-item input[name*="-rpe"]'))
+          .some((node) => isRendered(node, documentRef));
         return automatedResult(
-          bike && bike.querySelector('input[name*="-rpe"]') ? 'PASS' : 'REVIEW_REQUIRED',
+          actualRpe ? 'PASS' : 'FAIL',
           'Checked separation of prescribed cardio content and actual RPE input where available.',
           profile,
         );
@@ -1127,9 +1208,10 @@
     if (criterionId === 'PROGRESS-01') {
       const chart = documentRef.querySelector('svg[data-progress-chart]');
       const points = Number(chart?.dataset.pointCount || 0);
+      const chartVisible = points >= 2 && isRendered(chart, documentRef);
       return automatedResult(
-        chart && points >= 2 ? 'REVIEW_REQUIRED' : 'FAIL',
-        chart && points >= 2
+        chartVisible ? 'REVIEW_REQUIRED' : 'FAIL',
+        chartVisible
           ? `Evidence chart component renders ${points} review points; visual clarity requires review and live mode remains evidence-only.`
           : 'A populated evidence progression chart was not rendered.',
         profile,
@@ -1137,14 +1219,14 @@
     }
     if (criterionId === 'PROGRESS-02') {
       return automatedResult(
-        has('.history-timeline') ? 'REVIEW_REQUIRED' : 'FAIL',
+        rendered('.history-timeline') ? 'REVIEW_REQUIRED' : 'FAIL',
         'Recent history exists; product-level usefulness and progression framing require review.',
         profile,
       );
     }
     if (criterionId === 'PROGRESS-03') {
       return automatedResult(
-        all('.progress-kpi-grid', '.history-timeline') ? 'PASS' : 'FAIL',
+        allRendered('.progress-kpi-grid', '.history-timeline') ? 'PASS' : 'FAIL',
         'Checked programme-completion and completed-session evidence surfaces.',
         profile,
       );
@@ -1177,7 +1259,7 @@
     }
     if (criterionId === 'LIBRARY-02') {
       return automatedResult(
-        noInternalIdentity && has('.exercise-history-list') ? 'PASS' : 'FAIL',
+        noInternalIdentity && rendered('.exercise-history-list') ? 'PASS' : 'FAIL',
         'Checked person-scoped recent exercise history and absence of internal identity terms.',
         profile,
       );
@@ -1198,7 +1280,7 @@
     }
     if (criterionId === 'SETTINGS-02') {
       return automatedResult(
-        has('#calibration-settings') ? 'REVIEW_REQUIRED' : 'FAIL',
+        rendered('#calibration-settings') ? 'REVIEW_REQUIRED' : 'FAIL',
         'Calibration surface exists; consumer wording and progression behaviour require review.',
         profile,
       );
@@ -1206,7 +1288,7 @@
     if (criterionId === 'SETTINGS-03') {
       const unsafe = /(https?:\/\/|token|secret|pep_person_id|menu_person_id|hwa_person_id)/i.test(text);
       return automatedResult(
-        has('#integration-settings') && !unsafe ? 'PASS' : 'FAIL',
+        rendered('#integration-settings') && !unsafe ? 'PASS' : 'FAIL',
         unsafe
           ? 'Integration surface exposed endpoint/credential/internal-ID-like content.'
           : 'Integration status is present without detected endpoints, tokens or cross-system IDs.',
@@ -1241,7 +1323,7 @@
     }
     if (criterionId === 'REGRESSION-03') {
       return automatedResult(
-        has('.history-timeline') ? 'REVIEW_REQUIRED' : 'BLOCKED',
+        rendered('.history-timeline') ? 'REVIEW_REQUIRED' : 'BLOCKED',
         has('.history-timeline')
           ? 'History surface is present; canonical Pep export remains verified by automated contract tests.'
           : 'No completed history is available for live review.',
@@ -1670,7 +1752,7 @@
     await inlineImages(documentRef.body, clonedBody);
     sanitizeClonedAttributes(clonedBody);
 
-    const css = collectCss(documentRef);
+    const css = sanitizeReviewText(collectCss(documentRef));
     const fullHeight = viewportOnly
       ? profile.height
       : Math.max(
@@ -2082,31 +2164,31 @@
         : {};
       files.push({
         name: 'acceptance-specification.json',
-        data: encoder.encode(JSON.stringify(acceptanceSpecification, null, 2)),
+        data: encoder.encode(serializeReviewJson(acceptanceSpecification)),
       });
       files.push({
         name: 'acceptance-results.json',
-        data: encoder.encode(JSON.stringify(acceptanceResults, null, 2)),
+        data: encoder.encode(serializeReviewJson(acceptanceResults)),
       });
       files.push({
         name: 'review-content.json',
-        data: encoder.encode(JSON.stringify({
+        data: encoder.encode(serializeReviewJson({
           format: 'getfit-review-content-v1',
           app_version: document.body.dataset.appVersion,
           generated_at: new Date().toISOString(),
           captures: reviewContent,
-        }, null, 2)),
+        })),
       });
       if (automated) {
         files.push({
           name: 'automated-acceptance-results.json',
-          data: encoder.encode(JSON.stringify({
+          data: encoder.encode(serializeReviewJson({
             format: 'getfit-automated-acceptance-v1',
             app_version: document.body.dataset.appVersion,
             spec_version: acceptanceSpecification.spec_version || null,
             generated_at: new Date().toISOString(),
             results: automatedResults,
-          }, null, 2)),
+          })),
         });
         files.push({
           name: 'automated-review-report.html',
@@ -2115,12 +2197,12 @@
       }
       files.push({
         name: 'review-manifest.json',
-        data: encoder.encode(JSON.stringify(manifest, null, 2)),
+        data: encoder.encode(serializeReviewJson(manifest)),
       });
       if (deviceMode) {
         files.push({
           name: 'device-layout-diagnostics.json',
-          data: encoder.encode(JSON.stringify(deviceDiagnostics, null, 2)),
+          data: encoder.encode(serializeReviewJson(deviceDiagnostics)),
         });
       }
       files.push({
@@ -2228,6 +2310,7 @@
     sanitizeReviewPath,
     sanitizeReviewText,
     sanitizeClonedAttributes,
+    serializeReviewJson,
     visibilitySnapshot,
     evaluateCriterion,
   });
